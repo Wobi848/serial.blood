@@ -22,6 +22,7 @@ test "the arguments name a command, with 8N1 when the format is left out" {
     assert command_of(["list"]) == .Some(Command.List)
     assert command_of(["listen", "/dev/x", "9600"]) == .Some(Command.Listen { line: line.clone() })
     assert command_of(["loop", "/dev/x", "9600", "8N1"]) == .Some(Command.Loop { line })
+    assert command_of(["pair", "/dev/x", "/dev/y"]) == .Some(Command.Pair { first: "/dev/x", second: "/dev/y" })
 }
 
 test "wrong arguments name no command" {
@@ -31,4 +32,6 @@ test "wrong arguments name no command" {
     assert command_of(["send", "/dev/x", "9600"]) == .None
     assert command_of(["loop", "/dev/x", "9600", "8N1", "more"]) == .None
     assert command_of(["loop", "/dev/x", "9600", "8Z1"]) == .None
+    assert command_of(["pair", "/dev/x"]) == .None
+    assert command_of(["pair", "/dev/x", "/dev/y", "9600"]) == .None
 }

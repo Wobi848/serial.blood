@@ -2,7 +2,7 @@
 namespace port_tool
 
 test "wrong arguments give the usage line and exit status 2" {
-    provide { serial.System, std.sys.Poll.Live, std.sys.SystemFs, std.sys.Stdio.Capture } {
+    provide { serial.System, std.sys.Poll.Live, std.sys.SystemFs, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
         assert run(["listen", "/dev/null"]) == 2
         assert std.sys.Stdio.Capture.stderr_text()?.starts_with("usage: port_tool")
         assert std.sys.Stdio.Capture.stdout_text()? == ""
@@ -10,14 +10,14 @@ test "wrong arguments give the usage line and exit status 2" {
 }
 
 test "an error of the library is a sentence and exit status 1" {
-    provide { serial.System, std.sys.Poll.Live, std.sys.SystemFs, std.sys.Stdio.Capture } {
+    provide { serial.System, std.sys.Poll.Live, std.sys.SystemFs, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
         assert run(["listen", "/dev/null", "9600"]) == 1
         assert std.sys.Stdio.Capture.stderr_text()? == "/dev/null is not a serial port.\n"
     }
 }
 
 test "loop warns before it touches the port" {
-    provide { serial.System, std.sys.Poll.Live, std.sys.SystemFs, std.sys.Stdio.Capture } {
+    provide { serial.System, std.sys.Poll.Live, std.sys.SystemFs, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
         assert run(["loop", "/dev/serial-blood-none", "9600"]) == 1
         let warning = std.sys.Stdio.Capture.stdout_text()?
         assert warning.starts_with("WARNING: loop SENDS") && warning.contains("never on a plant")
@@ -27,7 +27,13 @@ test "loop warns before it touches the port" {
 
 test "on a line that gives nothing back every octet is an error after the computed time and the margin" {
     // A new pseudo-terminal whose other side stays locked: what is sent goes nowhere.
-    provide { serial.System, std.sys.Poll.Live } {
+    // Both halves of this test stand here because `/dev/ptmx` can be held by one port at a time.
+    provide { serial.System, std.sys.Poll.Live, std.tasks.PoolTasks } {
+        // The long write of `pair` must not wait for a listener that cannot open its port.
+        let result = try { long_write("/dev/ptmx", "/dev/serial-blood-none")? }
+        let .Err(fault) = result else { std.test.fail_msg("no fault")
+            return }
+        assert fault.path == "/dev/serial-blood-none" && fault.error == serial.Error.NotFound
         let port = serial.open("/dev/ptmx", serial.Settings { baud: 115200 })?
         defer port.close()
         let octets = Pattern.Count.octets(.Eight)

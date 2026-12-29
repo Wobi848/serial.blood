@@ -55,3 +55,9 @@ jobs:
 
       - name: Test
         run: blood test
+
+      # the example is a package of its own that depends on the library by path
+      - name: Check and lint the example
+        run: |
+          blood check examples/port_tool
+          blood lint examples/port_tool

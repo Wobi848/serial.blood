@@ -74,6 +74,11 @@ fn print_ports() needs { std.sys.Fs, std.sys.Stdio } fails { serial.Error, std.s
 }
 ```
 
+## port_tool
+
+[examples/port_tool](examples/port_tool) has `list`, `listen` (prints what arrives), `loop` (one port, TX joined to
+RX) and `pair PORT_A PORT_B` (two adapters joined A to A, B to B). `loop` and `pair` **send**: never on a plant.
+
 ## Errors
 
 Errors are values of `serial.Error`, never ready-made texts. What to tell the user is up to the program:
@@ -109,9 +114,7 @@ fn advice(error: serial.Error) -> str {
 - `Settings.duration_ns` and `Settings.bit_time_ns` say how long octets or bit times take, for protocols that
   live by silences (Modbus RTU, MS/TP). The library itself knows no protocol.
 
-## Later
-
-The RS-485 mode of the kernel, control lines, hardware flow control, macOS and Windows. See
+Later: the RS-485 mode of the kernel, control lines, hardware flow control, macOS and Windows, see
 [docs/concept.md](docs/concept.md).
 
 To work on it: `blood check && blood lint && blood test`; no test opens a real port. MIT, see [LICENSE](LICENSE).

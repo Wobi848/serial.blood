@@ -1,0 +1,69 @@
+/// What `pair` sends and how it judges what came. Pure.
+namespace port_tool
+
+/// The speeds and formats the patterns go over.
+pub fn pair_lines() -> Vec<serial.Settings> {
+    [
+        serial.Settings { baud: 1200 },
+        serial.Settings { baud: 9600 },
+        serial.Settings { baud: 19200 },
+        serial.Settings { baud: 38400 },
+        serial.Settings { baud: 76800 },
+        serial.Settings { baud: 115200 },
+        serial.Settings { baud: 38400, parity: .Even },
+        serial.Settings { baud: 38400, parity: .Odd },
+        serial.Settings { baud: 38400, stop_bits: .Two },
+        serial.Settings { baud: 38400, data_bits: .Seven, parity: .Even },
+    ]
+}
+
+/// The settings as `9600 8N1`.
+pub fn shape(settings: serial.Settings) -> str {
+    let data = match settings.data_bits { .Seven => "7", .Eight => "8" }
+    let parity = match settings.parity { .None => "N", .Even => "E", .Odd => "O" }
+    let stop = match settings.stop_bits { .One => "1", .Two => "2" }
+    "${settings.baud} $data$parity$stop"
+}
+
+/// Octets of each pattern: fewer on a slow line, so that the whole test stays within about a minute.
+pub fn pattern_length(baud: u32) -> u64 { if baud < 9600 { 64 } else { 256 } }
+
+/// `length` octets in which every value comes once in 256, mixed.
+pub fn mixed_octets(length: u64) -> Vec<u8> {
+    let octets: Vec<u8> = []
+    for i in 0..length { octets.push(((i * 167 + 13) & 0xFF).to_u8()) }
+    octets
+}
+
+/// The values 1 to 255: no 0, so that an octet that arrived as 0 can be told from one that arrived as sent.
+pub fn nonzero_octets() -> Vec<u8> {
+    let octets: Vec<u8> = []
+    for value in 1..256 { octets.push(value.to_u8()) }
+    octets
+}
+
+pub fn zeros_in(octets: [u8]) -> u64 {
+    let zeros: u64 = 0
+    for i in 0..octets.len {
+        if octets[i] == 0 { zeros += 1 }
+    }
+    zeros
+}
+
+/// Whether `sent`, which is not empty, stands in `received` in one piece.
+pub fn gives(received: [u8], sent: [u8]) -> bool {
+    if sent.len > received.len { return false }
+    for from in 0..received.len - sent.len + 1 {
+        if errors_between(sent, received[from..from + sent.len]) == 0 { return true }
+    }
+    false
+}
+
+/// Whether `drain` took about as long as the octets take: an adapter may still hold the last ones (not less than
+/// 80 % of the time), and USB and the computer add to it (not more than half a second).
+pub fn near(taken_ns: u64, computed_ns: u64) -> bool {
+    taken_ns >= computed_ns / 5 * 4 && taken_ns <= std.u64.saturating_add(computed_ns, 500_000_000)
+}
+
+/// Whether `close` came back soon enough: more than a second is a program that hangs.
+pub fn closes_in_time(taken_ns: u64) -> bool { taken_ns <= 1_000_000_000 }

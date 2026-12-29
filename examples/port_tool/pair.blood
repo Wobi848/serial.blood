@@ -1,0 +1,275 @@
+/// `pair`: the test of two adapters that are joined to each other. Every step opens both ports anew.
+namespace port_tool
+
+/// Without an octet for this long a line counts as quiet.
+priv const QUIET_NS: u64 = 50_000_000
+/// How long a line that does not get quiet is read before a step starts all the same.
+priv const CLEAR_NS: u64 = 15_000_000_000
+/// The write limit of the long write, far less than its 10000 octets take.
+priv const LONG_LIMIT_NS: u64 = 500_000_000
+
+/// An error of the library and the port it came from.
+@derive(Show)
+priv struct Fault {
+    priv path: str
+    priv error: serial.Error
+}
+
+/// What one step gave: whether it passed, and the numbers.
+@derive(Show)
+priv struct Finding {
+    priv passed: bool
+    priv numbers: str
+}
+
+priv fn blame<T>(path: str, move result: Result<T, serial.Error>) -> T fails { Fault } {
+    match move result {
+        .Ok(value) => value,
+        .Err(error) => fail Fault { path: path.clone(), error },
+    }
+}
+
+priv fn open_at(path: str, settings: serial.Settings) -> serial.Port needs { serial.System, std.sys.Poll } fails { Fault } {
+    try { serial.open(path, settings)? } catch { error => fail Fault { path: path.clone(), error } }
+}
+
+/// Reads until the line is quiet, so that nothing of an earlier step is still on its way, and throws that away.
+priv fn clear(mut port: serial.Port) needs { serial.System, std.sys.Poll } fails { serial.Error } {
+    let waste = std.bytes.Bytes.new()
+    let start = std.perf.now_ns()
+    while port.read(mut waste, QUIET_NS)? > 0 && std.perf.now_ns() - start < CLEAR_NS { waste.clear() }
+    port.discard_input()?
+}
+
+/// Sends `octets` from one port and collects them at the other one in `received`.
+priv fn across(mut from: serial.Port, from_path: str, mut to: serial.Port, to_path: str, octets: [u8],
+    mut received: std.bytes.Bytes) -> Tally
+    needs { serial.System, std.sys.Poll } fails { Fault }
+{
+    let computed_ns = from.settings().duration_ns(octets.len)
+    let limit_ns = std.u64.saturating_add(computed_ns, MARGIN_NS)
+    blame(to_path, try to.discard_input())?
+    let start = std.perf.now_ns()
+    blame(from_path, try from.write(octets, limit_ns))?
+    let taken_ns = blame(to_path, try collect(mut to, mut received, octets.len, start, limit_ns))?
+    tally_of(octets, received.view_of(), taken_ns, computed_ns)
+}
+
+/// All patterns in one direction.
+priv fn patterns(mut from: serial.Port, from_path: str, mut to: serial.Port, to_path: str) -> Tally
+    needs { serial.System, std.sys.Poll } fails { Fault }
+{
+    let settings = from.settings()
+    let length = pattern_length(settings.baud)
+    let total = Tally {}
+    for pattern in PATTERNS {
+        let octets = pattern.octets(settings.data_bits)
+        let received = std.bytes.Bytes.new()
+        total.add(across(mut from, from_path, mut to, to_path, octets.view_of()[0..length], mut received)?)
+    }
+    total
+}
+
+priv fn both_directions(first: str, second: str, settings: serial.Settings) -> Finding
+    needs { serial.System, std.sys.Poll } fails { Fault }
+{
+    let a = open_at(first, settings)?
+    defer a.close()
+    let b = open_at(second, settings)?
+    defer b.close()
+    blame(first, try clear(mut a))?
+    blame(second, try clear(mut b))?
+    let there = patterns(mut a, first, mut b, second)?
+    let back = patterns(mut b, second, mut a, first)?
+    Finding {
+        passed: there.errors == 0 && back.errors == 0,
+        numbers: "A to B ${there.text("received")}; B to A ${back.text("received")}",
+    }
+}
+
+/// `octets` from A, set to `sending`, to B, set to `listening`; returns what B got.
+priv fn mismatched(first: str, second: str, sending: serial.Settings, listening: serial.Settings, octets: [u8],
+    mut received: std.bytes.Bytes) -> Tally
+    needs { serial.System, std.sys.Poll } fails { Fault }
+{
+    let a = open_at(first, sending)?
+    defer a.close()
+    let b = open_at(second, listening)?
+    defer b.close()
+    blame(first, try clear(mut a))?
+    blame(second, try clear(mut b))?
+    across(mut a, first, mut b, second, octets, mut received)?
+}
+
+priv fn wrong_parity(first: str, second: str) -> Finding needs { serial.System, std.sys.Poll } fails { Fault } {
+    let sent = nonzero_octets()
+    let received = std.bytes.Bytes.new()
+    let even = serial.Settings { baud: 38400, parity: .Even }
+    let odd = serial.Settings { baud: 38400, parity: .Odd }
+    let _ = mismatched(first, second, even, odd, sent.view_of(), mut received)?
+    let zeros = zeros_in(received.view_of())
+    let others = received.len() - zeros
+    Finding {
+        passed: others == 0,
+        numbers: "${sent.len()} sent, ${received.len()} received: $zeros as 0, $others not as 0",
+    }
+}
+
+priv fn different_speeds(first: str, second: str) -> Finding needs { serial.System, std.sys.Poll } fails { Fault } {
+    let sent = Pattern.Count.octets(.Eight)
+    let received = std.bytes.Bytes.new()
+    let slow = serial.Settings { baud: 9600 }
+    let fast = serial.Settings { baud: 19200 }
+    let tally = mismatched(first, second, slow, fast, sent.view_of(), mut received)?
+    let given = gives(received.view_of(), sent.view_of())
+    let verdict = if given { "the octets sent came through" } else { "the octets sent did not come through" }
+    Finding { passed: !given, numbers: "${tally.sent} sent, ${tally.received} received, $verdict" }
+}
+
+/// The other side of the long write, on a thread of its own: opens its port there, says on `ready` whether it
+/// listens, and compares what comes.
+priv fn hear(path: str, settings: serial.Settings, expected: [u8], ready: std.sync.Channel<bool>) -> Tally
+    needs { serial.System, std.sys.Poll } fails { Fault }
+{
+    // Also when the port cannot be opened the writer must not wait for ever.
+    errdefer { let _ = ready.send(false) }
+    let port = open_at(path, settings)?
+    defer port.close()
+    blame(path, try clear(mut port))?
+    let _ = ready.send(true)
+    let computed_ns = settings.duration_ns(expected.len)
+    let received = std.bytes.Bytes.new()
+    let start = std.perf.now_ns()
+    let limit_ns = std.u64.saturating_add(computed_ns, 2 * MARGIN_NS)
+    let taken_ns = blame(path, try collect(mut port, mut received, expected.len, start, limit_ns))?
+    tally_of(expected, received.view_of(), taken_ns, computed_ns)
+}
+
+/// One `write` of 10000 octets with a limit they take much longer than.
+priv fn long_write(first: str, second: str) -> Finding
+    needs { serial.System, std.sys.Poll, std.tasks.Tasks } fails { Fault }
+{
+    let settings = serial.Settings { baud: 38400 }
+    let octets = mixed_octets(10_000)
+    let a = open_at(first, settings)?
+    defer a.close()
+    blame(first, try clear(mut a))?
+    let ready: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    defer ready.close_drain() { move _ => () }
+    scope {
+        let listener = fork { try { hear(second, settings, octets.view_of(), ready)? } }
+        let listening = ready.recv() ?? false
+        let start = std.perf.now_ns()
+        let written: Result<(), serial.Error> = if listening { try a.write(octets.view_of(), LONG_LIMIT_NS) } else { .Ok(()) }
+        let write_ns = std.perf.now_ns() - start
+        let heard = listener.join_ok()
+        blame(first, move written)?
+        match move heard {
+            .Ok(tally) => Finding {
+                passed: tally.errors == 0,
+                numbers: "write returned after ${milliseconds(write_ns)}; ${tally.text("received")}",
+            },
+            .Err(fault) => fail fault,
+        }
+    }
+}
+
+/// How long `drain` takes after a write.
+priv fn drained(first: str, second: str) -> Finding needs { serial.System, std.sys.Poll } fails { Fault } {
+    let settings = serial.Settings { baud: 9600 }
+    let octets = mixed_octets(960)
+    let a = open_at(first, settings)?
+    defer a.close()
+    let b = open_at(second, settings)?
+    defer b.close()
+    blame(first, try clear(mut a))?
+    blame(second, try clear(mut b))?
+    let computed_ns = settings.duration_ns(octets.len())
+    let start = std.perf.now_ns()
+    blame(first, try a.write(octets.view_of(), MARGIN_NS))?
+    blame(first, try a.drain())?
+    let taken_ns = std.perf.now_ns() - start
+    Finding {
+        passed: near(taken_ns, computed_ns),
+        numbers: "${octets.len()} octets, drain done after ${milliseconds(taken_ns)} (computed ${milliseconds(computed_ns)})",
+    }
+}
+
+/// How long `close` takes while output is still waiting.
+priv fn closed_waiting(first: str, second: str) -> Finding needs { serial.System, std.sys.Poll } fails { Fault } {
+    let settings = serial.Settings { baud: 9600 }
+    let octets = mixed_octets(4_000)
+    // The listener stays open and takes what still comes, also after the close.
+    let b = open_at(second, settings)?
+    defer b.close()
+    let a = open_at(first, settings)?
+    let written = try {
+        clear(mut a)?
+        clear(mut b)?
+        a.write(octets.view_of(), MARGIN_NS)?
+    }
+    let start = std.perf.now_ns()
+    a.close()
+    let taken_ns = std.perf.now_ns() - start
+    blame(first, move written)?
+    blame(second, try clear(mut b))?
+    let verdict = if closes_in_time(taken_ns) { "" } else { ": close hangs" }
+    Finding {
+        passed: closes_in_time(taken_ns),
+        numbers: "${octets.len()} octets written, close took ${milliseconds(taken_ns)}$verdict",
+    }
+}
+
+priv fn opened_again(first: str, second: str) -> Finding needs { serial.System, std.sys.Poll } fails { Fault } {
+    let settings = serial.Settings { baud: 9600 }
+    let a = open_at(first, settings)?
+    defer a.close()
+    let b = open_at(second, settings)?
+    defer b.close()
+    Finding { passed: true, numbers: "both ports" }
+}
+
+/// Prints the line of one step and returns 1 when it failed. What a driver does not take is no failure.
+priv fn report(name: str, move result: Result<Finding, Fault>) -> u64 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    match move result {
+        .Ok(finding) => {
+            let verdict = if finding.passed { "ok" } else { "FAILED" }
+            say("$name: $verdict  ${finding.numbers}")?
+            if finding.passed { 0 } else { 1 }
+        }
+        .Err(fault) => match fault.error {
+            .Refused { setting } => {
+                say("$name: not taken by the driver. ${sentence(.Refused { setting }, fault.path)}")?
+                0
+            }
+            error => {
+                say("$name: FAILED  ${sentence(error, fault.path)}")?
+                1
+            }
+        }
+    }
+}
+
+/// Runs every step over the two ports and returns how many failed.
+priv fn pair(first: str, second: str) -> u64
+    needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError }
+{
+    say("WARNING: pair SENDS on $first and $second; use it only with two adapters joined to each other, never on a plant.")?
+    // Ports that are not there or not ours would only repeat the same sentence at every step.
+    if (try { opened_again(first, second)? }) is .Err(fault) {
+        std.sys.Stdio.eprintln(sentence(fault.error, fault.path))
+        return 1
+    }
+    let failed: u64 = 0
+    for settings in pair_lines() {
+        failed += report(shape(settings), try { both_directions(first, second, settings)? })?
+    }
+    failed += report("wrong parity, 8E1 to 8O1", try { wrong_parity(first, second)? })?
+    failed += report("different speeds, 9600 to 19200", try { different_speeds(first, second)? })?
+    failed += report("long write at 38400", try { long_write(first, second)? })?
+    failed += report("drain at 9600", try { drained(first, second)? })?
+    failed += report("close at 9600", try { closed_waiting(first, second)? })?
+    failed += report("open again", try { opened_again(first, second)? })?
+    say(if failed == 0 { "all steps ok" } else { "FAILED steps: $failed" })?
+    failed
+}

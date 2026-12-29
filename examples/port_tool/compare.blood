@@ -7,6 +7,9 @@ priv const PATTERN_LENGTH: u64 = 256
 @derive(Copy, Eq, Show)
 pub enum Pattern { Zeros, Ones, Fives, As, Count, Scrambled }
 
+/// All patterns, in the order they are sent.
+pub const PATTERNS: [Pattern; 6] = [.Zeros, .Ones, .Fives, .As, .Count, .Scrambled]
+
 pub fn Pattern.name(pattern: Pattern) -> str {
     match pattern { .Zeros => "00", .Ones => "FF", .Fives => "55", .As => "AA", .Count => "count", .Scrambled => "scrambled" }
 }

@@ -1,0 +1,28 @@
+/// What of `pair` shows without two joined ports. No real port is opened.
+namespace port_tool
+
+test "pair warns before it touches the ports and stops when one is not there" {
+    provide { serial.System, std.sys.Poll.Live, std.sys.SystemFs, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        assert run(["pair", "/dev/serial-blood-none", "/dev/null"]) == 1
+        let output = std.sys.Stdio.Capture.stdout_text()?
+        assert output.starts_with("WARNING: pair SENDS") && output.contains("never on a plant")
+        assert !output.contains("8N1")
+        assert std.sys.Stdio.Capture.stderr_text()? == "There is no serial port /dev/serial-blood-none.\n"
+    }
+}
+
+test "a step that failed counts, one the driver does not take does not" {
+    provide { std.sys.Stdio.Capture } {
+        assert report("a", .Ok(Finding { passed: true, numbers: "1" }))? == 0
+        assert report("b", .Ok(Finding { passed: false, numbers: "2" }))? == 1
+        assert report("c", .Err(Fault { path: "/dev/x", error: .Refused { setting: .Parity } }))? == 0
+        assert report("d", .Err(Fault { path: "/dev/y", error: .Disconnected }))? == 1
+        assert std.sys.Stdio.Capture.stdout_text()?.split("\n") == [
+            "a: ok  1",
+            "b: FAILED  2",
+            "c: not taken by the driver. The driver of /dev/x does not take this parity.",
+            "d: FAILED  The line of /dev/y is gone: the adapter was unplugged or the other end closed.",
+            "",
+        ]
+    }
+}

@@ -1,7 +1,7 @@
 /// The arguments of the program.
 namespace port_tool
 
-priv const USAGE: str = "usage: port_tool list | port_tool listen PORT BAUD [FORMAT] | port_tool loop PORT BAUD [FORMAT]  (FORMAT: 7 or 8, N, E or O, 1 or 2; default 8N1)"
+priv const USAGE: str = "usage: port_tool list | port_tool listen PORT BAUD [FORMAT] | port_tool loop PORT BAUD [FORMAT] | port_tool pair PORT_A PORT_B  (FORMAT: 7 or 8, N, E or O, 1 or 2; default 8N1)"
 
 /// A port and how to set it.
 @derive(Eq, Show)
@@ -15,11 +15,16 @@ pub enum Command {
     List
     Listen { line: Line }
     Loop { line: Line }
+    /// Two adapters joined to each other; the test sets them itself.
+    Pair { first: str, second: str }
 }
 
 /// The command the arguments ask for, or `.None` when they are wrong.
 pub fn command_of(arguments: [str]) -> Option<Command> {
     if arguments.len == 1 && arguments[0] == "list" { return .Some(Command.List) }
+    if arguments.len == 3 && arguments[0] == "pair" {
+        return .Some(Command.Pair { first: arguments[1].clone(), second: arguments[2].clone() })
+    }
     if arguments.len < 3 || arguments.len > 4 { return .None }
     let format = if arguments.len == 4 { arguments[3].clone() } else { "8N1" }
     let .Some(settings) = settings_of(arguments[2], format) else { return .None }

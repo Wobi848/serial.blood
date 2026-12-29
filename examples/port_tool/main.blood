@@ -2,14 +2,17 @@
 namespace port_tool
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Stdio } {
-    provide { serial.System } {
+    // `pair` listens on a thread of its own while it writes.
+    provide { serial.System, std.tasks.PoolTasks } {
         let arguments = std.os.args()
         run(arguments.view_of())
     }
 }
 
 /// Does what the arguments ask and returns the exit status: 0 done, 1 failed, 2 wrong arguments.
-priv fn run(arguments: [str]) -> u8 needs { serial.System, std.sys.Fs, std.sys.Poll, std.sys.Stdio } {
+priv fn run(arguments: [str]) -> u8
+    needs { serial.System, std.sys.Fs, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
+{
     let .Some(command) = command_of(arguments) else {
         std.sys.Stdio.eprintln(USAGE)
         return 2
@@ -17,6 +20,8 @@ priv fn run(arguments: [str]) -> u8 needs { serial.System, std.sys.Fs, std.sys.P
     let subject = match command {
         .List => "the list of ports",
         .Listen { line } | .Loop { line } => line.path.clone(),
+        // `pair` names the port of each error itself.
+        .Pair { first, second } => "$first and $second",
     }
     // One `catch` per error type: the last arm of each can take its error whole.
     try {
@@ -25,6 +30,7 @@ priv fn run(arguments: [str]) -> u8 needs { serial.System, std.sys.Fs, std.sys.P
                 .List => { list_ports()?; 0 },
                 .Listen { line } => { listen(line)?; 0 },
                 .Loop { line } => if loop_back(line)? == 0 { 0 } else { 1 },
+                .Pair { first, second } => if pair(first, second)? == 0 { 0 } else { 1 },
             }
         } catch {
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("The output could not be written."); 1 },
