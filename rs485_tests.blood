@@ -91,3 +91,96 @@ test "the RS-485 mode of a port whose other end closed is Disconnected" {
         assert (try { port.rs485()? }) == .Err(Error.Disconnected)
     }
 }
+
+/// What the fake driver holds, and what it does with what it is asked to take.
+priv struct Driver {
+    priv flags: std.sync.Atomic<u32>
+    priv before: std.sync.Atomic<u32>
+    priv after: std.sync.Atomic<u32>
+    /// The flags it can do; the others it drops without saying so.
+    priv can: u32
+    /// The longest delay it can do; a longer one it shortens without saying so.
+    priv longest: u32
+    /// It answers EINVAL to every TIOCSRS485.
+    priv rejects: bool
+    /// It writes what it took back into the octets of TIOCSRS485, as Linux's serial core does.
+    priv writes_back: bool
+}
+
+priv fn driver(flags: u32, can: u32, longest: u32, rejects: bool) -> Driver {
+    Driver { flags: std.sync.Atomic.new(flags), before: std.sync.Atomic.new(0), after: std.sync.Atomic.new(0), can, longest, rejects, writes_back: true }
+}
+
+priv fn report(state: Driver, mut octets: [u8; 32]) {
+    octets = [0; 32]
+    put_u32(mut octets, RS485_AT_FLAGS, state.flags.load(.SeqCst))
+    put_u32(mut octets, RS485_AT_DELAY_BEFORE, state.before.load(.SeqCst))
+    put_u32(mut octets, RS485_AT_DELAY_AFTER, state.after.load(.SeqCst))
+}
+
+/// Keeps of the octets what the driver can do.
+priv fn take_over(state: Driver, octets: [u8]) requires octets.len == 32 {
+    state.flags.store(u32_at(octets, RS485_AT_FLAGS) & state.can, .SeqCst)
+    state.before.store(std.num.min(u32_at(octets, RS485_AT_DELAY_BEFORE), state.longest), .SeqCst)
+    state.after.store(std.num.min(u32_at(octets, RS485_AT_DELAY_AFTER), state.longest), .SeqCst)
+}
+
+/// A driver that has the mode, which no pseudo-terminal has.
+priv layer FakeDriver(state: view Driver): Rs485Calls {
+    fn get(mut octets: [u8; 32]) fails { std.os.Errno } { report(state, mut octets) }
+    fn set(mut octets: [u8; 32]) fails { std.os.Errno } {
+        if state.rejects { fail std.os.Errno { code: 22 } }
+        take_over(state, octets)
+        if state.writes_back { report(state, mut octets) }
+    }
+}
+
+priv const WANTED: Rs485 = Rs485 { delay_before_send_ms: 5, delay_after_send_ms: 6, receive_own: true }
+
+test "a driver that takes the mode reports it back, and .None turns it off" {
+    let state = driver(0, 0x37, 100, false)
+    provide { FakeDriver(state) } {
+        assert read_rs485()? == written(0x00, 0, 0)
+        switch_rs485(.Some(WANTED))?
+        assert read_rs485()? == written(0x13, 5, 6)
+        assert rs485_of(read_rs485()?) == .Some(WANTED)
+        switch_rs485(.None)?
+        assert read_rs485()? == written(0x00, 0, 0)
+    }
+}
+
+test "turning the mode on keeps the bus termination and no other unnamed flag" {
+    // Termination and every bit above it that the kernel names, and the highest one.
+    let state = driver(0x8000_01E8, 0xFFFF_FFFF, 100, false)
+    provide { FakeDriver(state) } {
+        switch_rs485(.Some(Rs485 {}))?
+        assert read_rs485()? == written(0x23, 0, 0)
+    }
+}
+
+/// Whether turning `WANTED` on is Refused by a driver that has the flags `can` and delays up to `longest`.
+priv fn refused_by(can: u32, longest: u32, writes_back: bool) -> bool {
+    let state = driver(0, can, longest, false)
+    state.writes_back = writes_back
+    provide { FakeDriver(state) } {
+        (try { switch_rs485(.Some(WANTED))? }) == .Err(Error.Refused { setting: .Rs485 })
+    }
+}
+
+test "a flag or a delay that the driver corrects in silence is Refused" {
+    // Whether or not the corrected mode comes back in the octets of the setting: only reading it again tells.
+    for writes_back in [true, false] {
+        // Without RX_DURING_TX, then with delays of at most 5 ms (the one after is shortened) and 4 ms (both are).
+        assert refused_by(0x07, 100, writes_back)
+        assert refused_by(0x37, 5, writes_back)
+        assert refused_by(0x37, 4, writes_back)
+        assert !refused_by(0x37, 6, writes_back)
+    }
+}
+
+test "a driver that answers EINVAL to the setting refuses it" {
+    let state = driver(0, 0x37, 100, true)
+    provide { FakeDriver(state) } {
+        assert (try { switch_rs485(.Some(WANTED))? }) == .Err(Error.Refused { setting: .Rs485 })
+    }
+}

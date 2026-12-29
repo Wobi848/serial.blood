@@ -14,6 +14,8 @@ priv const RS485_ENABLED: u32 = 0x1
 priv const RS485_RTS_ON_SEND: u32 = 0x2
 priv const RS485_RTS_AFTER_SEND: u32 = 0x4
 priv const RS485_RX_DURING_TX: u32 = 0x10
+/// Bus termination. It belongs to the wiring and `Rs485` has no field for it, so turning the mode on keeps it.
+priv const RS485_TERMINATE_BUS: u32 = 0x20
 /// The flags that `Rs485` says something about.
 priv const RS485_KNOWN: u32 = RS485_ENABLED | RS485_RTS_ON_SEND | RS485_RTS_AFTER_SEND | RS485_RX_DURING_TX
 
@@ -82,39 +84,63 @@ priv fn rs485_set_error(code: i32) -> Error {
     if code == EINVAL { .Refused { setting: .Rs485 } } else { line_error(code) }
 }
 
+/// The two calls of the mode, a service of their own so that the tests can stand in for a driver that has it.
+priv service Rs485Calls {
+    /// TIOCGRS485.
+    fn get(mut octets: [u8; 32]) fails { std.os.Errno };
+    /// TIOCSRS485. The kernel may write what it took into `octets`.
+    fn set(mut octets: [u8; 32]) fails { std.os.Errno };
+}
+
+priv layer Rs485Calls.Kernel(fd: i32): Rs485Calls needs { System } {
+    fn get(mut octets: [u8; 32]) fails { std.os.Errno } { let _ = System.ioctl_octets(fd, TIOCGRS485, mut octets)? }
+    fn set(mut octets: [u8; 32]) fails { std.os.Errno } { let _ = System.ioctl_octets(fd, TIOCSRS485, mut octets)? }
+}
+
+/// The octets the driver reports.
+priv fn read_rs485() -> [u8; 32] needs { Rs485Calls } fails { Error } {
+    let octets: [u8; 32] = [0; 32]
+    try { Rs485Calls.get(mut octets)? } catch { std.os.Errno { code } => fail line_error(code) }
+    octets
+}
+
+/// What `Port.set_rs485` does.
+priv fn switch_rs485(mode: Option<Rs485>) needs { Rs485Calls } fails { Error } {
+    let wanted = rs485_octets(mode)
+    if mode.is_some() {
+        let termination = u32_at(read_rs485()?, RS485_AT_FLAGS) & RS485_TERMINATE_BUS
+        let flags = u32_at(wanted, RS485_AT_FLAGS) | termination
+        put_u32(mut wanted, RS485_AT_FLAGS, flags)
+    }
+    try { Rs485Calls.set(mut wanted)? } catch { std.os.Errno { code } => fail rs485_set_error(code) }
+    if !rs485_taken(mode, read_rs485()?) { fail Error.Refused { setting: .Rs485 } }
+}
+
 /// Turns the RS-485 mode on as `mode` says, or off with `.None`, then compares what the driver reports.
 ///
-/// A driver without the mode gives `Unsupported`, also for `.None`. `Refused` (with `Setting.Rs485`) means that the
-/// driver rejected the mode or took something else: Linux corrects what a driver cannot do without saying so, such as
-/// an impossible pair of RTS levels or a delay that is too long. The port may then have the corrected mode, on: read
-/// it with `rs485`, or set it again.
+/// A driver without the mode gives `Unsupported`, also for `.None`, when it answers as Linux's serial core does. A
+/// driver outside the serial core may answer EINVAL instead: that is reported as `Refused`, or, from the read before
+/// turning the mode on, as `System` with that code. `Refused` (with `Setting.Rs485`) otherwise means that the driver
+/// rejected the mode or took something else: Linux corrects what a driver cannot do without saying so, such as an
+/// impossible pair of RTS levels or a delay that is too long. The port may then have the corrected mode, on: read it
+/// with `rs485`, or set it again.
 ///
-/// Every flag of the kernel that `Rs485` does not name is written as 0. That includes bus termination
-/// (`SER_RS485_TERMINATE_BUS`): where a driver can switch it, turning the mode on switches it off.
+/// Bus termination (`SER_RS485_TERMINATE_BUS`) belongs to the wiring: turning the mode on keeps what the driver
+/// reports of it. It may be lost by turning the mode off and on again. Every other flag of the kernel that `Rs485`
+/// does not name is written as 0.
 ///
 /// The mode belongs to the port, not to this `Port`. In Linux 6.12 the serial core does not reset it on `close` (read
 /// in its source, not tried), so the next program may find it on; other drivers may differ. The kernel's documentation
 /// says nothing about it, so turn it off before `close` where that matters. While it is on, the serial core does not
 /// pass `set_rts` and `set_dtr` on to the driver.
 pub fn Port.set_rs485(mut port: Port, mode: Option<Rs485>) needs { System } fails { Error } {
-    let wanted = rs485_octets(mode)
-    let taken: [u8; 32] = [0; 32]
-    try {
-        let _ = System.ioctl_octets(port.fd, TIOCSRS485, mut wanted)?
-    } catch { std.os.Errno { code } => fail rs485_set_error(code) }
-    try {
-        let _ = System.ioctl_octets(port.fd, TIOCGRS485, mut taken)?
-    } catch { std.os.Errno { code } => fail line_error(code) }
-    if !rs485_taken(mode, taken) { fail Error.Refused { setting: .Rs485 } }
+    provide { Rs485Calls.Kernel(port.fd) } { switch_rs485(mode)? }
 }
 
 /// The mode the driver reports; `.None` when it is off.
 ///
 /// A driver without the mode gives `Unsupported` or, with Linux's serial core, `.None`: only `set_rs485` tells then.
+/// A driver outside the serial core may give `System` with EINVAL.
 pub fn Port.rs485(port: Port) -> Option<Rs485> needs { System } fails { Error } {
-    let octets: [u8; 32] = [0; 32]
-    try {
-        let _ = System.ioctl_octets(port.fd, TIOCGRS485, mut octets)?
-    } catch { std.os.Errno { code } => fail line_error(code) }
-    rs485_of(octets)
+    provide { Rs485Calls.Kernel(port.fd) } { rs485_of(read_rs485()?) }
 }
