@@ -1,0 +1,67 @@
+/// The settings as the Linux kernel takes them: `struct termios2`, 44 octets on x86-64 and arm64.
+namespace serial
+
+priv const TERMIOS_LEN: u64 = 44
+priv const AT_IFLAG: u64 = 0
+priv const AT_CFLAG: u64 = 8
+priv const AT_VMIN: u64 = 23
+priv const AT_ISPEED: u64 = 36
+priv const AT_OSPEED: u64 = 40
+
+/// Parity is checked on input; a character with a wrong one arrives as 0.
+priv const INPCK: u32 = 0x10
+
+/// The speed is the number in `ispeed` and `ospeed`, not a code for one of the usual speeds.
+priv const BOTHER: u32 = 0x1000
+priv const CS7: u32 = 0x20
+priv const CS8: u32 = 0x30
+priv const CSTOPB: u32 = 0x40
+priv const CREAD: u32 = 0x80
+priv const PARENB: u32 = 0x100
+priv const PARODD: u32 = 0x200
+/// The control lines of a modem are ignored.
+priv const CLOCAL: u32 = 0x800
+
+/// A clock divider rarely meets a speed exactly; a UART tolerates about this much.
+priv const SPEED_TOLERANCE_PERCENT: u64 = 2
+
+priv fn data_flag(settings: Settings) -> u32 { match settings.data_bits { .Seven => CS7, .Eight => CS8 } }
+priv fn parity_flags(settings: Settings) -> u32 {
+    match settings.parity { .None => 0, .Even => PARENB, .Odd => PARENB | PARODD }
+}
+priv fn stop_flag(settings: Settings) -> u32 { match settings.stop_bits { .One => 0, .Two => CSTOPB } }
+
+priv fn u32_at(octets: [u8], at: u64) -> u32 requires at + 4 <= octets.len {
+    octets[at].to_u32() | (octets[at + 1].to_u32() << 8) | (octets[at + 2].to_u32() << 16) | (octets[at + 3].to_u32() << 24)
+}
+
+priv fn put_u32(mut octets: [u8], at: u64, value: u32) requires at + 4 <= octets.len {
+    octets[at] = (value & 0xff).to_u8()
+    octets[at + 1] = ((value >> 8) & 0xff).to_u8()
+    octets[at + 2] = ((value >> 16) & 0xff).to_u8()
+    octets[at + 3] = ((value >> 24) & 0xff).to_u8()
+}
+
+/// Raw mode with `settings`: every flag not named here is off, so the kernel changes no octet.
+priv fn termios_of(settings: Settings) -> [u8; 44] {
+    let octets: [u8; 44] = [0; 44]
+    if settings.parity != Parity.None { put_u32(mut octets, AT_IFLAG, INPCK) }
+    put_u32(mut octets, AT_CFLAG, BOTHER | CREAD | CLOCAL | data_flag(settings) | parity_flags(settings) | stop_flag(settings))
+    octets[AT_VMIN] = 1
+    put_u32(mut octets, AT_ISPEED, settings.baud)
+    put_u32(mut octets, AT_OSPEED, settings.baud)
+    octets
+}
+
+/// The first setting that the driver, which now reports `octets`, did not take.
+priv fn refused_setting(wanted: Settings, octets: [u8]) -> Option<Setting> requires octets.len == TERMIOS_LEN {
+    let speed = u32_at(octets, AT_OSPEED).to_u64()
+    let baud = wanted.baud.to_u64()
+    let off = if speed > baud { speed - baud } else { baud - speed }
+    if off * 100 > baud * SPEED_TOLERANCE_PERCENT { return .Some(Setting.Speed) }
+    let flags = u32_at(octets, AT_CFLAG)
+    if flags & CS8 != data_flag(wanted) { return .Some(Setting.DataBits) }
+    if flags & (PARENB | PARODD) != parity_flags(wanted) { return .Some(Setting.Parity) }
+    if flags & CSTOPB != stop_flag(wanted) { return .Some(Setting.StopBits) }
+    .None
+}

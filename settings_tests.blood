@@ -1,0 +1,15 @@
+namespace serial
+
+test "a character of 8N1 has 10 bits, of 8E1 11, of 8N2 11 and of 7E1 10" {
+    assert Settings { baud: 9600 }.bits_per_character() == 10
+    assert Settings { baud: 9600, parity: .Even }.bits_per_character() == 11
+    assert Settings { baud: 9600, stop_bits: .Two }.bits_per_character() == 11
+    assert Settings { baud: 9600, data_bits: .Seven, parity: .Even }.bits_per_character() == 10
+}
+
+test "durations are rounded up" {
+    let settings = Settings { baud: 9600 }
+    assert settings.bit_time_ns(40) == 4_166_667
+    assert settings.duration_ns(1) == 1_041_667
+    assert settings.duration_ns(0) == 0
+}

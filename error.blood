@@ -1,0 +1,26 @@
+/// What can go wrong with a serial port.
+namespace serial
+
+/// One of the settings, as `Error.Refused` names it.
+@derive(Copy, Eq, Show)
+pub enum Setting { Speed, DataBits, Parity, StopBits }
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// There is no such port, or its adapter is gone.
+    NotFound
+    /// The user may not open the port. On most Linux systems it takes the group `dialout` or `uucp`.
+    Denied
+    /// Another program (or this one) has the port open for itself.
+    InUse
+    /// The path is no serial port.
+    NotSerial
+    /// The driver did not take this setting.
+    Refused { setting: Setting }
+    /// The adapter was unplugged, or the other end of a pseudo-terminal closed.
+    Disconnected
+    /// The port took nothing more within the time; `written` octets were taken before.
+    WriteTimeout { written: u64 }
+    /// Any other error of the operating system, with its `errno`.
+    System { code: i32 }
+}
