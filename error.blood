@@ -3,7 +3,7 @@ namespace serial
 
 /// One of the settings, as `Error.Refused` names it.
 @derive(Copy, Eq, Show)
-pub enum Setting { Speed, DataBits, Parity, StopBits, FlowControl }
+pub enum Setting { Speed, DataBits, Parity, StopBits, FlowControl, Rs485 }
 
 @derive(Copy, Eq, Show)
 pub enum Error {
