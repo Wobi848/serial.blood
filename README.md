@@ -88,7 +88,7 @@ fn advice(error: serial.Error) -> str {
         .NotFound => "no such port: is the adapter plugged in?"
         .Denied => "not allowed: add your user to the group dialout (or uucp), then log in again"
         .InUse => "the port is in use: stop the other program (ModemManager and serial monitors take ports)"
-        .NotSerial => "that path is no serial port"
+        .NotSerial => "that path is no serial port", .Unsupported => "the driver or the port cannot do this"
         .Refused { setting } => "the driver does not take this setting: $setting"
         .Disconnected => "the port is gone: close it, then open it again once it is back"
         .WriteTimeout { written } => "the line took nothing more after $written octets"

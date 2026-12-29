@@ -44,7 +44,7 @@ test "a port is listed with the names of its adapter" {
 test "every error has its sentence, and Denied names the group dialout" {
     assert sentence(.Denied, "/dev/x").contains("dialout")
     let errors: Vec<serial.Error> = [
-        .NotFound, .Denied, .InUse, .NotSerial, .Refused { setting: .Parity }, .Disconnected,
+        .NotFound, .Denied, .InUse, .NotSerial, .Unsupported, .Refused { setting: .Parity }, .Disconnected,
         .WriteTimeout { written: 7 }, .System { code: 71 },
     ]
     let seen: Set<str> = Set.new()

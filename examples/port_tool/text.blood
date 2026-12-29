@@ -61,6 +61,7 @@ pub fn sentence(error: serial.Error, subject: str) -> str {
         .Denied => "You may not open $subject; on most Linux systems your user has to be in the group dialout (or uucp).",
         .InUse => "Another program has $subject open.",
         .NotSerial => "$subject is not a serial port.",
+        .Unsupported => "The driver of $subject or the port itself cannot do this.",
         .Refused { setting } => {
             let what = match setting { .Speed => "speed", .DataBits => "number of data bits", .Parity => "parity", .StopBits => "number of stop bits" }
             "The driver of $subject does not take this $what."

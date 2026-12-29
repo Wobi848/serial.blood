@@ -1,0 +1,86 @@
+/// The control lines of a serial port: RTS and DTR go out, CTS, DSR, DCD and RI come in.
+namespace serial
+
+priv const TIOCMGET: u64 = 0x5415
+/// Sets the lines whose bits are in the `int` it is given, and no other.
+priv const TIOCMBIS: u64 = 0x5416
+/// Clears the lines whose bits are in the `int` it is given, and no other.
+priv const TIOCMBIC: u64 = 0x5417
+
+priv const TIOCM_DTR: u32 = 0x2
+priv const TIOCM_RTS: u32 = 0x4
+priv const TIOCM_CTS: u32 = 0x20
+priv const TIOCM_CAR: u32 = 0x40
+priv const TIOCM_RNG: u32 = 0x80
+priv const TIOCM_DSR: u32 = 0x100
+
+priv const EOPNOTSUPP: i32 = 95
+
+/// The lines that come in, as they were when asked; `true` is a line that is asserted. An adapter without one of these
+/// pins may report anything for it, usually `false`.
+@derive(Copy, Eq, Show)
+pub struct InputLines {
+    /// Clear To Send.
+    pub cts: bool
+    /// Data Set Ready.
+    pub dsr: bool
+    /// Data Carrier Detect.
+    pub dcd: bool
+    /// Ring Indicator.
+    pub ri: bool
+}
+
+/// The lines in the bits that `TIOCMGET` gives.
+priv fn input_lines_of(bits: u32) -> InputLines {
+    InputLines {
+        cts: bits & TIOCM_CTS != 0,
+        dsr: bits & TIOCM_DSR != 0,
+        dcd: bits & TIOCM_CAR != 0,
+        ri: bits & TIOCM_RNG != 0,
+    }
+}
+
+/// `bits` as the `int` that the kernel reads.
+priv fn int_of(bits: u32) -> [u8; 4] {
+    let octets: [u8; 4] = [0; 4]
+    put_u32(mut octets, 0, bits)
+    octets
+}
+
+/// The error of a call on the control lines of an open port. Linux answers ENOTTY or EINVAL when the driver has no
+/// function for it; a port that has hung up answers EIO, which stays `Disconnected`.
+priv fn line_error(code: i32) -> Error {
+    if code == ENOTTY || code == EINVAL || code == EOPNOTSUPP { .Unsupported } else { error_in_use(code) }
+}
+
+/// Asserts (`on`) or releases RTS, and leaves DTR as it is. An adapter without this pin may accept the call and do
+/// nothing. When a port is opened, see `set_dtr` for what happens to this line.
+pub fn Port.set_rts(mut port: Port, on: bool) needs { System } fails { Error } {
+    set_line(port.fd, TIOCM_RTS, on)?
+}
+
+/// Asserts (`on`) or releases DTR, and leaves RTS as it is. An adapter without this pin may accept the call and do
+/// nothing.
+///
+/// Linux raises DTR and RTS when a port is opened: the driver does it before a program can say anything, so it cannot
+/// be prevented, and boards such as Arduino restart by it. This library turns HUPCL off when it sets a port, so `close`
+/// does not lower the two lines on purpose: they stay as set, unless the driver or adapter does otherwise.
+pub fn Port.set_dtr(mut port: Port, on: bool) needs { System } fails { Error } {
+    set_line(port.fd, TIOCM_DTR, on)?
+}
+
+priv fn set_line(fd: i32, bit: u32, on: bool) needs { System } fails { Error } {
+    let bits = int_of(bit)
+    try {
+        let _ = System.ioctl_octets(fd, if on { TIOCMBIS } else { TIOCMBIC }, mut bits)?
+    } catch { std.os.Errno { code } => fail line_error(code) }
+}
+
+/// Reads CTS, DSR, DCD and RI.
+pub fn Port.input_lines(port: Port) -> InputLines needs { System } fails { Error } {
+    let octets: [u8; 4] = [0; 4]
+    try {
+        let _ = System.ioctl_octets(port.fd, TIOCMGET, mut octets)?
+    } catch { std.os.Errno { code } => fail line_error(code) }
+    input_lines_of(u32_at(octets, 0))
+}
