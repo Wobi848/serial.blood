@@ -2,7 +2,7 @@
 namespace port_tool
 
 test "pair warns before it touches the ports and stops when one is not there" {
-    provide { serial.System, std.sys.Poll.Live, std.sys.SystemFs, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+    provide { serial.System, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.SystemFs, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
         assert run(["pair", "/dev/serial-blood-none", "/dev/null"]) == 1
         let output = std.sys.Stdio.Capture.stdout_text()?
         assert output.starts_with("WARNING: pair SENDS") && output.contains("never on a plant")

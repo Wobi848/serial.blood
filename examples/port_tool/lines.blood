@@ -1,0 +1,59 @@
+/// `lines`: switches RTS and DTR of one port and shows the control lines after each step.
+namespace port_tool
+
+/// An adapter reports a change of its inputs a moment after it happened.
+priv const SETTLE_MS: i64 = 100
+/// EINVAL, which a driver outside Linux's serial core may give for the RS-485 mode.
+priv const EINVAL: i32 = 22
+
+/// RTS first, then DTR, each off and on again, so that both end as opening the port left them.
+priv const STEPS: [(bool, bool); 4] = [(true, false), (true, true), (false, false), (false, true)]
+
+/// The four inputs as they were read.
+pub fn inputs_text(lines: serial.InputLines) -> str {
+    "CTS ${on_off(lines.cts)}, DSR ${on_off(lines.dsr)}, DCD ${on_off(lines.dcd)}, RI ${on_off(lines.ri)}"
+}
+
+priv fn on_off(on: bool) -> str { if on { "on" } else { "off" } }
+
+/// The line about the RS-485 mode, from what `Port.rs485` gave; other errors stay errors.
+pub fn rs485_text(move mode: Result<Option<serial.Rs485>, serial.Error>) -> str fails { serial.Error } {
+    let what = match move mode {
+        .Ok(.Some(_)) => "the driver has it, and it is on; nothing was changed",
+        .Ok(.None) => "not on; whether the driver has it is not known, as one without it may answer the same",
+        .Err(.Unsupported) => "the driver does not have it",
+        .Err(.System { code }) if code == EINVAL => "the driver answers EINVAL and does not tell whether it has it",
+        .Err(error) => fail error,
+    }
+    "RS-485 mode: $what."
+}
+
+/// The inputs after a pause, or that this port cannot tell them.
+priv fn read_inputs(port: serial.Port) -> str needs { serial.System, std.sys.Clock } fails { serial.Error } {
+    std.sys.Clock.sleep(std.time.millis(SETTLE_MS))
+    match try port.input_lines() {
+        .Ok(lines) => inputs_text(lines),
+        .Err(.Unsupported) => "the inputs cannot be read",
+        .Err(error) => fail error,
+    }
+}
+
+priv fn show_lines(path: str) needs { serial.System, std.sys.Clock, std.sys.Poll, std.sys.Stdio }
+    fails { serial.Error, std.sys.IoError }
+{
+    say("lines SWITCHES RTS and DTR of $path and sends no data.")?
+    let port = serial.open(path, serial.Settings { baud: 9600 })?
+    defer port.close()
+    say("as opened: ${read_inputs(port)?}")?
+    for (rts, on) in STEPS {
+        let name = if rts { "RTS" } else { "DTR" }
+        let switched = if rts { try port.set_rts(on) } else { try port.set_dtr(on) }
+        let after = match switched {
+            .Ok(_) => read_inputs(port)?,
+            .Err(.Unsupported) => "$name cannot be set",
+            .Err(error) => fail error,
+        }
+        say("$name ${on_off(on)}: $after")?
+    }
+    say(rs485_text(try port.rs485())?)?
+}

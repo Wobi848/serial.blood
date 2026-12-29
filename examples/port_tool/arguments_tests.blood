@@ -39,7 +39,22 @@ test "wrong arguments name no command" {
     assert command_of(["listen", "/dev/x"]) == .None
     assert command_of(["send", "/dev/x", "9600"]) == .None
     assert command_of(["loop", "/dev/x", "9600", "8N1", "more"]) == .None
+    assert command_of(["loop", "/dev/x", "9600", "8N1", "rtscts", "more"]) == .None
+    assert command_of(["loop", "/dev/x", "9600", "rtscts"]) == .None
+    assert command_of(["lines"]) == .None
+    assert command_of(["lines", "/dev/x", "9600"]) == .None
     assert command_of(["loop", "/dev/x", "9600", "8Z1"]) == .None
     assert command_of(["pair", "/dev/x"]) == .None
     assert command_of(["pair", "/dev/x", "/dev/y", "9600"]) == .None
+}
+
+test "lines takes a port alone" {
+    assert command_of(["lines", "/dev/x"]) == .Some(Command.Lines { path: "/dev/x" })
+}
+
+test "a flow control argument may follow the format of listen and loop" {
+    let rts = Line { path: "/dev/x", settings: serial.Settings { baud: 9600, flow: .RtsCts } }
+    let xon = Line { path: "/dev/x", settings: serial.Settings { baud: 9600, parity: .Even, flow: .XonXoff } }
+    assert command_of(["listen", "/dev/x", "9600", "8N1", "rtscts"]) == .Some(Command.Listen { line: move rts })
+    assert command_of(["loop", "/dev/x", "9600", "8E1", "xonxoff"]) == .Some(Command.Loop { line: move xon })
 }

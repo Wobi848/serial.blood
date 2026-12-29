@@ -11,9 +11,11 @@ MS/TP in `bacnet.blood` and later `modbus.blood`; it knows nothing of either.
 
 - Everything is written in Blood: no C code, no other program called for help. The calls of the operating system are
   declared in Blood (`ffi` in `package.blood`); this is the only place that needs them, so that the libraries on top stay free.
-- No call hangs. The port is opened and used non-blocking; every wait has a limit of the caller's choice. The two
-  exceptions wait for the line: `drain` takes as long as the octets take, and so does `close` with output waiting
-  (the kernel gives up after its own time, usually 30 s).
+- No call hangs. The port is opened and used non-blocking; every wait has a limit of the caller's choice. The
+  exceptions wait for the line: `drain` and `set_break(true)` take as long as the octets take, and so does `close`
+  with output waiting (the kernel gives up after its own time, usually 30 s). With flow control the other end can stop
+  the line: then `drain` and `set_break(true)` can wait forever, and `close` until the kernel gives up.
+  `output_waiting` lets a program look first.
 - What was set is read back. A driver that does not take a setting is an error, not a surprise on the line.
 - Errors are values (`serial.Error`), never ready-made texts.
 - Tests use pseudo-terminals that the tests make themselves, never a real port.
@@ -27,6 +29,15 @@ MS/TP in `bacnet.blood` and later `modbus.blood`; it knows nothing of either.
 - How long octets take on the line, for protocols that live by silences (Modbus RTU, MS/TP).
 - The list of the ports of the computer, with the name of the USB adapter.
 
+## Version 0.2.0
+
+- Control lines: set RTS and DTR, read CTS, DSR, DCD and RI.
+- How many octets wait to be read and to be sent.
+- Flow control by RTS/CTS or XON/XOFF, and sending a break.
+- The RS-485 mode of the kernel, for ports that do not switch the direction of the line themselves.
+- Mark and space parity, 5 and 6 data bits, marked errors and breaks, hang-up on close.
+- The USB vendor and product number in the list of ports.
+
 ## Decided
 
 - **`struct termios2` with `BOTHER`** instead of the older call: the speed is a number, so 76800 and 250000 work.
@@ -38,13 +49,21 @@ MS/TP in `bacnet.blood` and later `modbus.blood`; it knows nothing of either.
 - **Characters with a wrong parity are not dropped** (that would move the rest). The kernel is asked to make them 0, but
   whether an error is seen depends on adapter and driver: only the checksum of a protocol finds it.
 - **`close` waits for the output**, so that `write` then `close` loses nothing. `discard_output` is for closing at once.
+- **What the driver or port cannot do is `Unsupported`.** A driver may also accept a call and do nothing; the doc
+  comments say what depends on it.
+- **DTR and RTS are not lowered on close** unless `hang_up_on_close` asks. That Linux raises both at open cannot be
+  prevented.
+- **No time limit for `drain` in the library:** `output_waiting` tells what is left, the program decides.
+- **Flow control is off by default.** XON/XOFF is for text, since it takes two octets out of the data.
+- **A break has no duration of its own:** the caller ends it, so the library needs no clock.
+- **RS-485 mode is read back**, and turning it on keeps the bus termination. `Port.rs485` cannot always tell a driver
+  without the mode from one with the mode off.
+- **Marks are the kernel's (`PARMRK`)**, taken apart by a pure `MarkDecoder` that is move-only, so that a copy does not
+  split its state in silence.
 
 ## Later
 
-- The RS-485 mode of the kernel (switching between sending and receiving), for adapters that do not do it themselves.
-- Control lines (RTS, DTR), hardware flow control.
-- macOS and Windows: other calls, so a file of their own for each.
-- Offer it to Blood, as a package or for `std`.
+See [ROADMAP.md](../ROADMAP.md).
 
 ## Tested on adapters
 
@@ -64,5 +83,8 @@ On x86-64, two RS-485 adapters joined to each other, in both directions with `po
 
 ## Not shown yet
 
+- On adapters: the control lines, the waiting octets, flow control, break, the RS-485 mode (no hardware with it), mark
+  and space parity, 5 and 6 data bits, a mark for an error or break, and `hang_up_on_close`. They were tried with
+  pseudo-terminals, which lack most of them, and with stand-ins only.
 - arm64, other adapters and drivers such as FTDI and CP210x, speeds above 115200, a long line.
 - Real root against `TIOCEXCL`: it does not keep root out, which was not tried on an adapter.

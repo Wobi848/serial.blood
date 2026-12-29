@@ -42,3 +42,11 @@ pub fn errors_between(sent: [u8], received: [u8]) -> u64 {
     }
     errors
 }
+
+/// `octets` without those that XON/XOFF keeps for itself: with it 0x11 and 0x13 are not data.
+pub fn without_flow_octets(move octets: Vec<u8>, flow: serial.FlowControl) -> Vec<u8> {
+    if flow != serial.FlowControl.XonXoff { return move octets }
+    let kept: Vec<u8> = []
+    for octet in octets { if octet != 0x11 && octet != 0x13 { kept.push(octet) } }
+    kept
+}

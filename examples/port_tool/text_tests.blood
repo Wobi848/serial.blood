@@ -14,14 +14,16 @@ test "times are milliseconds with three decimals" {
 }
 
 test "a hex line starts with the time since the octets before" {
-    assert hex_lines(.None, [1, 2]) == ["         first  01 02"]
-    assert hex_lines(.Some(12_345_000), [0xAB]) == ["    +12.345 ms  AB"]
+    let none: Vec<serial.BadOctet> = []
+    assert hex_lines(.None, [1, 2], none.view_of()) == ["         first  01 02"]
+    assert hex_lines(.Some(12_345_000), [0xAB], none.view_of()) == ["    +12.345 ms  AB"]
 }
 
 test "sixteen octets fill a line and the next one has no time" {
     let octets: Vec<u8> = []
     for i in 0..17 { octets.push(i.to_u8()) }
-    assert hex_lines(.None, octets.view_of()) == [
+    let none: Vec<serial.BadOctet> = []
+    assert hex_lines(.None, octets.view_of(), none.view_of()) == [
         "         first  00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F",
         "                10",
     ]
@@ -76,4 +78,14 @@ test "every error has its sentence, and Denied names the group dialout" {
     assert sentence(.Refused { setting: .LineErrors }, "/dev/x") == "The driver of /dev/x does not take this way of reporting line errors."
     assert sentence(.Refused { setting: .HangUpOnClose }, "/dev/x") == "The driver of /dev/x does not take this hang-up on close."
     assert sentence(.Refused { setting: .Rs485 }, "/dev/x") == "The driver of /dev/x does not take this RS-485 mode."
+}
+
+test "a bad octet stands at its place with a mark before it" {
+    let bad: Vec<serial.BadOctet> = [
+        serial.BadOctet { at: 0, octet: 0 },
+        serial.BadOctet { at: 1, octet: 0x41 },
+        serial.BadOctet { at: 2, octet: 0xFF },
+    ]
+    assert hex_lines(.None, [1, 2], bad.view_of()) == ["         first  !00 01 !41 02 !FF"]
+    assert hex_lines(.None, [], bad.view_of()[0..1]) == ["         first  !00"]
 }

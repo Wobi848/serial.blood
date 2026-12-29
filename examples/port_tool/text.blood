@@ -29,16 +29,34 @@ pub fn milliseconds(ns: u64) -> str {
     "${micros / 1_000}.$zeros$fraction ms"
 }
 
-/// The lines for octets that arrived together, `gap_ns` after the ones before them (`.None` for the first).
-pub fn hex_lines(gap_ns: Option<u64>, octets: [u8]) -> Vec<str> {
+/// The octets in the order of the line, each as two hex digits; one of `bad` stands at its place with `!` before it.
+priv fn words_of(good: [u8], bad: [serial.BadOctet]) -> Vec<str> {
+    let words: Vec<str> = []
+    let next: u64 = 0
+    for i in 0..good.len + 1 {
+        while next < bad.len && bad[next].at == i {
+            words.push("!${hex([bad[next].octet])}")
+            next += 1
+        }
+        if i < good.len { words.push(hex([good[i]])) }
+    }
+    words
+}
+
+/// The lines for octets that arrived together, `gap_ns` after the ones before them (`.None` for the first). `good`
+/// and `bad` are what `serial.MarkDecoder` made of them.
+pub fn hex_lines(gap_ns: Option<u64>, good: [u8], bad: [serial.BadOctet]) -> Vec<str> {
+    let words = words_of(good, bad)
     let time = match gap_ns { .Some(ns) => "+${milliseconds(ns)}", .None => "first" }
     let lines: Vec<str> = []
     loop (from: u64 = 0) {
-        if from >= octets.len { break }
-        let to = std.num.min(from + PER_LINE, octets.len)
+        if from >= words.len() { break }
+        let to = std.num.min(from + PER_LINE, words.len())
         let column = if from == 0 { time[0..time.len()] } else { "" }
         let padding = std.text.repeat(" ", TIME_WIDTH - std.num.min(column.len(), TIME_WIDTH))
-        lines.push("$padding$column  ${hex(octets[from..to])}")
+        let row = "$padding$column "
+        for i in from..to { row.push(" ${words[i]}") }
+        lines.push(move row)
         continue(to)
     }
     lines

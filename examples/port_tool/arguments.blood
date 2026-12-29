@@ -1,7 +1,7 @@
 /// The arguments of the program.
 namespace port_tool
 
-priv const USAGE: str = "usage: port_tool list | port_tool listen PORT BAUD [FORMAT] | port_tool loop PORT BAUD [FORMAT] | port_tool pair PORT_A PORT_B  (FORMAT: 5 to 8, N, E, O, M or S, 1 or 2; default 8N1)"
+priv const USAGE: str = "usage: port_tool list | port_tool lines PORT | port_tool listen PORT BAUD [FORMAT [FLOW]] | port_tool loop PORT BAUD [FORMAT [FLOW]] | port_tool pair PORT_A PORT_B  (FORMAT: 5 to 8, N, E, O, M or S, 1 or 2; default 8N1; FLOW: rtscts or xonxoff)"
 
 /// A port and how to set it.
 @derive(Eq, Show)
@@ -13,6 +13,8 @@ pub struct Line {
 @derive(Eq, Show)
 pub enum Command {
     List
+    /// Switches RTS and DTR and shows the inputs.
+    Lines { path: str }
     Listen { line: Line }
     Loop { line: Line }
     /// Two adapters joined to each other; the test sets them itself.
@@ -22,12 +24,17 @@ pub enum Command {
 /// The command the arguments ask for, or `.None` when they are wrong.
 pub fn command_of(arguments: [str]) -> Option<Command> {
     if arguments.len == 1 && arguments[0] == "list" { return .Some(Command.List) }
+    if arguments.len == 2 && arguments[0] == "lines" { return .Some(Command.Lines { path: arguments[1].clone() }) }
     if arguments.len == 3 && arguments[0] == "pair" {
         return .Some(Command.Pair { first: arguments[1].clone(), second: arguments[2].clone() })
     }
-    if arguments.len < 3 || arguments.len > 4 { return .None }
-    let format = if arguments.len == 4 { arguments[3].clone() } else { "8N1" }
+    if arguments.len < 3 || arguments.len > 5 { return .None }
+    let format = if arguments.len >= 4 { arguments[3].clone() } else { "8N1" }
     let .Some(settings) = settings_of(arguments[2], format) else { return .None }
+    if arguments.len == 5 {
+        let .Some(flow) = flow_of(arguments[4]) else { return .None }
+        settings.flow = flow
+    }
     let line = Line { path: arguments[1].clone(), settings }
     if arguments[0] == "listen" { return .Some(Command.Listen { line: move line }) }
     if arguments[0] == "loop" { return .Some(Command.Loop { line: move line }) }
@@ -55,4 +62,11 @@ pub fn settings_of(baud: str, format: str) -> Option<serial.Settings> {
     }
     let stop_bits: serial.StopBits = match format.byte(2) { '1' => .One, '2' => .Two, _ => return .None }
     .Some(serial.Settings { baud: number.to_u32(), data_bits, parity, stop_bits })
+}
+
+/// The flow control that an argument names.
+priv fn flow_of(name: str) -> Option<serial.FlowControl> {
+    if name == "rtscts" { return .Some(serial.FlowControl.RtsCts) }
+    if name == "xonxoff" { return .Some(serial.FlowControl.XonXoff) }
+    .None
 }

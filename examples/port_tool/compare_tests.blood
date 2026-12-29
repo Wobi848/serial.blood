@@ -29,3 +29,12 @@ test "the patterns are cut to five and six data bits" {
     }
     assert Pattern.Ones.octets(.Five)[0] == 0x1F && Pattern.Ones.octets(.Six)[0] == 0x3F
 }
+
+test "with XON/XOFF its two octets are left out of a pattern" {
+    let all = Pattern.Count.octets(.Eight)
+    let kept = without_flow_octets(all.clone(), .XonXoff)
+    assert kept.len() == 254
+    for octet in kept { assert octet != 0x11 && octet != 0x13 }
+    assert without_flow_octets(all.clone(), .RtsCts).len() == 256
+    assert without_flow_octets(move all, .None).len() == 256
+}

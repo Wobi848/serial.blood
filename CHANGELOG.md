@@ -2,7 +2,39 @@
 
 ## Unreleased
 
-Nothing yet.
+- Control lines: `Port.set_rts` and `Port.set_dtr` set one of the two and leave the other; `Port.input_lines` reads
+  CTS, DSR, DCD and RI as `InputLines`.
+- `Port.input_waiting` and `Port.output_waiting` tell how many octets wait to be read and to be sent. With the second
+  a program can watch the output get less and decide itself when to stop waiting. It usually misses what the adapter
+  still holds, and how exact it is depends on the driver. Linux counts at most 4095 octets of input.
+- Flow control: `Settings.flow` with `FlowControl.None` (the default, as before), `.RtsCts` and `.XonXoff`. With it the
+  other end can stop the line: `write` then waits up to its time limit, `drain` can wait forever and `close` with
+  output waiting until the kernel gives up, usually after 30 s. XON/XOFF takes the octets 0x11 and 0x13 out of what
+  arrives: for text, not for binary protocols. Whether the port sends 0x13 itself depends on the driver.
+- `Port.set_break` starts and ends a break. Starting one waits until the driver has sent its output, with no time
+  limit of the caller. Some drivers accept a break and do nothing.
+- RS-485 mode of the kernel: `Rs485`, `Port.set_rs485` and `Port.rs485`, for ports built into a computer whose RTS
+  switches the transceiver. Turning it on keeps the bus termination that the driver reports; turning it off and on
+  again may lose it. Not tried on hardware with the mode.
+- `Parity.Mark`, `Parity.Space`, `DataBits.Five` and `DataBits.Six`. With five data bits many UARTs send 1.5 stop bits
+  for `StopBits.Two`; `bits_per_character` counts 2.
+- `Settings.line_errors` with `LineErrors.Marked`: the kernel marks characters with a wrong parity or frame and breaks,
+  and `MarkDecoder` takes the marks apart into good octets and `BadOctet`s. An adapter that does not report an error
+  gives no mark (a CH343 and a CH340 reported no wrong parity).
+- `Settings.hang_up_on_close` lowers DTR and RTS when the port is closed (off by default). With `false`, a driver that
+  keeps HUPCL is not reported.
+- The list of ports has the USB vendor and product number of an adapter (`PortInfo.vendor_id`, `PortInfo.product_id`).
+- `port_tool`: new command `lines`; `listen` marks errors and breaks; `listen` and `loop` take `rtscts` or `xonxoff`
+  after the format; formats with 5 and 6 data bits and M and S parity; `list` prints the USB numbers.
+
+### What you may have to change
+
+- `Error` has a new variant, `Unsupported`, for what the driver or the port cannot do. A `match` that names every
+  variant needs an arm for it.
+- `Setting` has `FlowControl`, `Rs485`, `LineErrors` and `HangUpOnClose`, `Parity` has `Mark` and `Space`, `DataBits`
+  has `Five` and `Six`: a `match` over one of them that names every variant needs new arms.
+- `Settings` and `PortInfo` have new fields with defaults, so struct literals still compile. A pattern that takes one
+  of them apart without `..` needs the new fields.
 
 ## 0.1.0
 

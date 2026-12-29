@@ -1,0 +1,15 @@
+namespace port_tool
+
+test "the four inputs are named with on and off" {
+    let lines = serial.InputLines { cts: true, dsr: false, dcd: true, ri: false }
+    assert inputs_text(lines) == "CTS on, DSR off, DCD on, RI off"
+}
+
+test "the RS-485 line claims no more than the driver told" {
+    assert rs485_text(.Ok(.Some(serial.Rs485 {})))? == "RS-485 mode: the driver has it, and it is on; nothing was changed."
+    assert rs485_text(.Ok(.None))?.contains("not known")
+    assert rs485_text(.Err(.Unsupported))? == "RS-485 mode: the driver does not have it."
+    assert rs485_text(.Err(.System { code: 22 }))?.contains("EINVAL")
+    assert (try { rs485_text(.Err(.Disconnected))? }) == .Err(serial.Error.Disconnected)
+    assert (try { rs485_text(.Err(.System { code: 5 }))? }) == .Err(serial.Error.System { code: 5 })
+}

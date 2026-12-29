@@ -236,9 +236,11 @@ pub fn Port.write(mut port: Port, octets: [u8], timeout_ns: u64) needs { System,
 }
 
 /// Waits until the driver has sent everything. An adapter may still hold the last octets for a moment.
-/// It has no time limit: it takes as long as the octets take on the line. It can return before the last of them have
-/// left the adapter (about 70 ms early at 9600 baud with a CH343 or CH340): a protocol that switches the direction
-/// of the line or measures a silence has to add time of its own.
+/// It has no time limit of the caller: it takes as long as the octets take on the line, and with flow control it can
+/// wait forever while the other end has stopped the line. `output_waiting` lets a program look first.
+/// `set_break(true)` waits in the same way. It can return before the last of the octets have left the adapter (about
+/// 70 ms early at 9600 baud with a CH343 or CH340): a protocol that switches the direction of the line or measures a
+/// silence has to add time of its own.
 pub fn Port.drain(mut port: Port) needs { System } fails { Error } {
     loop {
         try {
@@ -263,8 +265,9 @@ pub fn Port.discard_output(mut port: Port) needs { System } fails { Error } {
 /// Closes the port and lets other programs have it. Its settings stay; with `Settings.hang_up_on_close` the driver
 /// then lowers DTR and RTS.
 /// It waits until the driver has sent what is waiting, so that `write` and then `close` lose nothing. That takes as
-/// long as the octets take on the line, and the kernel gives up after a time of its own, usually 30 s, not one of the
-/// caller's. To close at once call `discard_output` first, which not every driver can do.
+/// long as the octets take on the line, or, while flow control has stopped the line, until the kernel gives up after a
+/// time of its own, usually 30 s, not one of the caller's. `output_waiting` lets a program look first. To close at
+/// once call `discard_output` first, which not every driver can do.
 pub fn Port.close(move port: Port) needs { System, std.sys.Poll } {
     let Port { fd, readable, writable, .. } = move port
     close_poller(mut readable)
