@@ -11,8 +11,8 @@ and drivers (FTDI, CP210x), faster speeds, a long line. Details: [docs/concept.m
 
 ## Add it to a package
 
-The package declares system calls (`ffi`), so whoever depends on it must allow that with `allow_ffi`. It needs
-the capability `.Fs` for the list of ports. The repository is not published yet; this is the entry once it is:
+The package declares system calls (`ffi`), so whoever depends on it must allow that; `.Fs` is for the list of ports:
+`blood pkg add github:Wobi848/serial.blood@v0.1.0 --name serial --caps Fs --allow-ffi`, or by hand:
 
 ```text
 Package {

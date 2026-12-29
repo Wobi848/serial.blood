@@ -18,7 +18,7 @@ MS/TP in `bacnet.blood` and later `modbus.blood`; it knows nothing of either.
 - Errors are values (`serial.Error`), never ready-made texts.
 - Tests use pseudo-terminals that the tests make themselves, never a real port.
 
-## Version 0.1.0 (Linux, x86-64 and arm64): built, not yet published
+## Version 0.1.0 (Linux, x86-64 and arm64)
 
 - Open a port with speed (any number), data bits, parity and stop bits; change them later; close it, losing nothing.
 - Read what arrived within a time; write with a time limit for standing still; wait until everything has left; throw away what arrived, or what is not yet sent.

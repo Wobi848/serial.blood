@@ -2,8 +2,12 @@
 
 ## Unreleased
 
-For 0.1.0. Linux only; tested on x86-64 with a CH343 (`cdc_acm`) and a CH340 (`ch341`) adapter, up to 115200 baud;
-not on arm64, other adapters or a long line.
+Nothing yet.
+
+## 0.1.0
+
+The first version. Pre-alpha, Linux only. Tested on x86-64 with a CH343 (`cdc_acm`) and a CH340 (`ch341`) RS-485
+adapter joined to each other, up to 115200 baud; not on arm64, other adapters or a long line, and not on a plant.
 
 - Open a serial port for one owner, set speed (any number), data bits, parity and stop bits, change and close it.
 - Read and write with a time limit, `drain`, `discard_input`, `discard_output`.
