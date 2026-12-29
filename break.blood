@@ -1,0 +1,30 @@
+/// Sending a break on a serial port.
+namespace serial
+
+priv const TIOCSBRK: u64 = 0x5427
+priv const TIOCCBRK: u64 = 0x5428
+
+/// The request that starts (`on`) or ends a break.
+priv fn break_request(on: bool) -> u64 {
+    if on { TIOCSBRK } else { TIOCCBRK }
+}
+
+/// Starts (`on`) or ends a break: the line held at 0 for longer than a character takes. It holds until it is taken
+/// back, so the caller chooses its length by the time between the two calls. Take it back before `close`: `close`
+/// does not do that, and whether the break ends with it depends on the driver.
+///
+/// Before a break starts, Linux waits until the driver has sent what is waiting. That wait has no time limit of the
+/// caller, as with `drain`: `output_waiting` can be watched first. Ending a break does not wait.
+///
+/// An adapter may still hold octets when the driver is done, and a break during output may destroy characters.
+/// `drain` first, and allow the adapter time of its own.
+///
+/// A driver may accept the call and do nothing, as a pseudo-terminal does; others report `Unsupported`.
+pub fn Port.set_break(mut port: Port, on: bool) needs { System } fails { Error } {
+    loop {
+        try {
+            let _ = System.ioctl_number(port.fd, break_request(on), 0)?
+            return
+        } catch { std.os.Errno { code } => if code != EINTR { fail line_error(code) } }
+    }
+}

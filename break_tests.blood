@@ -1,0 +1,35 @@
+namespace serial
+
+test "a break is started and ended by its own request" {
+    assert break_request(true) == 0x5427
+    assert break_request(false) == 0x5428
+}
+
+test "a pseudo-terminal accepts a break and sends nothing for it" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        port.set_break(true)?
+        assert receive_from(pty, 1, QUIET_NS)?.len() == 0
+        // Nor does it hold back what is written meanwhile.
+        port.write(std.bytes.of_str("during"), SECOND)?
+        assert receive_from(pty, 6, SECOND)?.len() == 6
+        port.set_break(false)?
+        assert receive_from(pty, 1, QUIET_NS)?.len() == 0
+        // Ending a break that is not there is accepted too.
+        port.set_break(false)?
+        hang_up(pty)
+    }
+}
+
+test "a break on a port whose other end closed is Disconnected" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        hang_up(pty)
+        assert (try { port.set_break(true)? }) == .Err(Error.Disconnected)
+        assert (try { port.set_break(false)? }) == .Err(Error.Disconnected)
+    }
+}
