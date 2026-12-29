@@ -1,0 +1,235 @@
+/// Reading, writing and every wait of an open port.
+namespace serial
+
+/// Reads until `count` octets have come or nothing comes for a second.
+priv fn read_count(mut port: Port, count: u64) -> std.bytes.Bytes needs { System, std.sys.Poll } fails { Error } {
+    let received = std.bytes.Bytes.new()
+    while received.len() < count {
+        if port.read(mut received, SECOND)? == 0 { break }
+    }
+    received
+}
+
+priv fn every_octet() -> Vec<u8> {
+    let octets: Vec<u8> = []
+    for value in 0..256 { octets.push(value.to_u8()) }
+    octets
+}
+
+test "all 256 octet values pass unchanged in both directions" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        let octets = every_octet()
+        port.write(octets, SECOND)?
+        assert receive_from(pty, 256, QUIET_NS)?.view_of() == octets.view_of()
+        send_to(pty, octets)?
+        assert read_count(mut port, 256)?.view_of() == octets.view_of()
+        // Nothing came back: the line does not echo.
+        assert receive_from(pty, 1, QUIET_NS)?.len() == 0
+        hang_up(pty)
+    }
+}
+
+test "read returns 0 after its time and not much later" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        let into = std.bytes.Bytes.new()
+        let start = std.perf.now_ns()
+        assert port.read(mut into, QUIET_NS)? == 0
+        let elapsed = std.perf.now_ns() - start
+        assert elapsed >= QUIET_NS
+        assert elapsed < SECOND
+        assert port.read(mut into, 0)? == 0
+        hang_up(pty)
+    }
+}
+
+test "read appends what arrived, piece by piece" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        let into = std.bytes.Bytes.new()
+        send_to(pty, std.bytes.of_str("one "))?
+        assert port.read(mut into, SECOND)? == 4
+        send_to(pty, std.bytes.of_str("two"))?
+        assert port.read(mut into, std.u64.MAX)? == 3
+        assert into.to_str()? == "one two"
+        hang_up(pty)
+    }
+}
+
+test "what arrived before the open or a discard_input is thrown away" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        send_to(pty, std.bytes.of_str("before the open\n"))?
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        let into = std.bytes.Bytes.new()
+        assert port.read(mut into, QUIET_NS)? == 0
+        send_to(pty, std.bytes.of_str("unwanted"))?
+        assert wait_until(mut port.readable, deadline_after(SECOND))?
+        port.discard_input()?
+        assert port.read(mut into, QUIET_NS)? == 0
+        send_to(pty, std.bytes.of_str("wanted"))?
+        assert read_count(mut port, 6)?.to_str()? == "wanted"
+        hang_up(pty)
+    }
+}
+
+@timeout(ms: 20000)
+test "write gives up when nobody reads, and says how much was taken" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        let octets: Vec<u8> = Vec.filled(1_000_000, 0x55)
+        let start = std.perf.now_ns()
+        let result = try { port.write(octets, QUIET_NS)? }
+        assert std.perf.now_ns() - start < 5 * SECOND
+        let .Err(.WriteTimeout { written }) = result else { std.test.fail_msg("no WriteTimeout")
+            return }
+        assert written > 0 && written < octets.len()
+        port.drain()?
+        assert receive_from(pty, octets.len(), QUIET_NS)?.len() == written
+        hang_up(pty)
+    }
+}
+
+/// Takes an open port out of `ports`, reads from it once and closes it.
+priv fn read_once(ports: std.sync.Channel<Port>) -> u64 needs { System, std.sys.Poll } fails { Error, std.sync.ChannelClosed } {
+    let port = ports.recv()?
+    defer port.close()
+    let into = std.bytes.Bytes.new()
+    port.read(mut into, 10 * SECOND)?
+}
+
+/// The other end takes a piece only now and then: each time a call waits, after a pause.
+priv layer SlowReader(master: i32): std.sys.Poll needs { std.sys.Poll, std.sys.Clock, System } {
+    fn wait(mut p: std.sys.Poller, mut out: std.Vec<std.sys.PollEvent>, _timeout_ns: std.Option<u64>) -> u64 fails { std.sys.IoError } {
+        std.sys.Clock.sleep(std.time.millis(20))
+        let taken: [u8; 4096] = [0; 4096]
+        let _ = System.read(master, mut taken) ?? 0
+        // Looks only briefly, so that the caller waits again and the next piece is taken.
+        std.sys.Poll.wait(mut p, mut out, .Some(MILLISECOND))?
+    }
+    ..
+}
+
+@timeout(ms: 20000)
+test "write goes on as long as the other end takes something within the time" {
+    provide { System, std.sys.Clock.Live, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        let octets: Vec<u8> = Vec.filled(200_000, 0x55)
+        let start = std.perf.now_ns()
+        provide { SlowReader(pty.master) } { port.write(octets, QUIET_NS)? }
+        // Longer than the limit in all, and yet no WriteTimeout.
+        assert std.perf.now_ns() - start > 2 * QUIET_NS
+        hang_up(pty)
+    }
+}
+
+test "the other end closing gives Disconnected" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        hang_up(pty)
+        let into = std.bytes.Bytes.new()
+        assert (try { port.read(mut into, SECOND)? }) == .Err(Error.Disconnected)
+        assert (try { port.write(std.bytes.of_str("x"), SECOND)? }) == .Err(Error.Disconnected)
+        assert (try { port.change(LINE)? }) == .Err(Error.Disconnected)
+        assert (try { port.discard_input()? }) == .Err(Error.Disconnected)
+        assert (try { port.drain()? }) == .Err(Error.Disconnected)
+    }
+}
+
+@timeout(ms: 20000)
+test "a port opened here can be handed to another thread" {
+    provide { System, std.sys.Poll.Live, std.tasks.PoolTasks } {
+        let pty = make_pty()?
+        let opened = open(pty.path, LINE)?
+        let sent = try { send_to(pty, std.bytes.of_str("hello"))? }
+        let ports: std.sync.Channel<Port> = std.sync.Channel.new(1)
+        match move ports.send(move opened) {
+            .Ok(()) => {}
+            .Err(.Closed { item }) | .Err(.Full { item }) => item.close()
+        }
+        scope {
+            let read = fork {
+                try {
+                    let _ = read_once(ports)?
+                    Option<Error>.None
+                } catch { std.sync.ChannelClosed { .. } => .Some(Error.NotFound), error => .Some(error) }
+            }
+            assert read.join_ok() == .None
+            assert sent == .Ok(())
+        }
+        ports.close_drain() { move port => port.close() }
+        hang_up(pty)
+    }
+}
+
+/// The other end closes just when a call starts to wait.
+priv layer HangsUp(master: i32): std.sys.Poll needs { std.sys.Poll, System } {
+    fn wait(mut p: std.sys.Poller, mut out: std.Vec<std.sys.PollEvent>, timeout_ns: std.Option<u64>) -> u64 fails { std.sys.IoError } {
+        let _ = System.close(master)
+        std.sys.Poll.wait(mut p, mut out, timeout_ns)?
+    }
+    ..
+}
+
+test "the other end closing during a wait gives Disconnected in read and write" {
+    provide { System, std.sys.Poll.Live } {
+        let reading = make_pty()?
+        let reader = open(reading.path, LINE)?
+        defer reader.close()
+        let into = std.bytes.Bytes.new()
+        provide { HangsUp(reading.master) } {
+            assert (try { reader.read(mut into, 10 * SECOND)? }) == .Err(Error.Disconnected)
+        }
+        let writing = make_pty()?
+        let writer = open(writing.path, LINE)?
+        defer writer.close()
+        let octets: Vec<u8> = Vec.filled(1_000_000, 0x55)
+        provide { HangsUp(writing.master) } {
+            assert (try { writer.write(octets, 10 * SECOND)? }) == .Err(Error.Disconnected)
+        }
+    }
+}
+
+/// Every wait ends early with nothing to report, as when signals keep arriving.
+priv layer Signals: std.sys.Poll needs { std.sys.Poll, std.sys.Clock } {
+    fn wait(mut p: std.sys.Poller, mut out: std.Vec<std.sys.PollEvent>, timeout_ns: std.Option<u64>) -> u64 fails { std.sys.IoError } {
+        out.clear()
+        std.sys.Clock.sleep(std.time.millis(5))
+        0
+    }
+    ..
+}
+
+@timeout(ms: 20000)
+test "signals during a wait neither end it early nor start its time again" {
+    provide { System, std.sys.Clock.Live, std.sys.Poll.Live, Signals } {
+        let pty = make_pty()?
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        let into = std.bytes.Bytes.new()
+        let start = std.perf.now_ns()
+        assert port.read(mut into, QUIET_NS)? == 0
+        let read_done = std.perf.now_ns()
+        assert read_done - start >= QUIET_NS
+        assert read_done - start < SECOND
+        let octets: Vec<u8> = Vec.filled(1_000_000, 0x55)
+        let result = try { port.write(octets, QUIET_NS)? }
+        assert result is .Err(.WriteTimeout { .. })
+        assert std.perf.now_ns() - read_done < 5 * SECOND
+        hang_up(pty)
+    }
+}

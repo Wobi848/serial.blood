@@ -1,0 +1,52 @@
+/// A pseudo-terminal for the tests: the other end of the line, made without any outside program.
+namespace serial
+
+priv const TIOCSPTLCK: u64 = 0x40045431
+priv const TIOCGPTN: u64 = 0x80045430
+
+priv const MILLISECOND: u64 = 1_000_000
+priv const SECOND: u64 = 1_000_000_000
+
+/// The master side; `path` is what a test opens as its serial port.
+priv struct Pty {
+    priv master: i32
+    priv path: str
+}
+
+priv fn make_pty() -> Pty needs { System } fails { Error, std.os.Errno } {
+    let master = open_descriptor("/dev/ptmx")?
+    let unlocked: [u8; 4] = [0; 4]
+    let _ = System.ioctl_octets(master, TIOCSPTLCK, mut unlocked)?
+    let number: [u8; 4] = [0; 4]
+    let _ = System.ioctl_octets(master, TIOCGPTN, mut number)?
+    let index = u32_at(number, 0)
+    Pty { master, path: "/dev/pts/$index" }
+}
+
+/// Hangs up the line, as unplugging an adapter does.
+priv fn hang_up(pty: Pty) needs { System } { let _ = System.close(pty.master) }
+
+priv fn send_to(pty: Pty, octets: [u8]) needs { System } fails { std.os.Errno } {
+    let written: u64 = 0
+    while written < octets.len { written += System.write(pty.master, octets[written..octets.len])?.to_u64() }
+}
+
+/// What the port sent: reads until `count` octets have come or nothing comes for `quiet_ns`.
+priv fn receive_from(pty: Pty, count: u64, quiet_ns: u64) -> std.bytes.Bytes needs { System, std.sys.Poll } fails { Error } {
+    let received = std.bytes.Bytes.new()
+    let poller = poller_for(pty.master, .Readable)?
+    while received.len() < count {
+        if read_now(pty.master, mut received)? == 0 && !wait_until(mut poller, deadline_after(quiet_ns))? { break }
+    }
+    close_poller(mut poller)
+    received
+}
+
+/// The line as the kernel holds it; the master answers for the port side.
+priv fn termios_at(pty: Pty) -> [u8; 44] needs { System } fails { std.os.Errno } {
+    let octets: [u8; 44] = [0; 44]
+    let _ = System.ioctl_octets(pty.master, TCGETS2, mut octets)?
+    octets
+}
+
+priv fn baud_at(pty: Pty) -> u32 needs { System } fails { std.os.Errno } { u32_at(termios_at(pty)?, AT_OSPEED) }

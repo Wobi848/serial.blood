@@ -1,0 +1,178 @@
+namespace serial
+
+priv const QUIET_NS: u64 = 100_000_000
+priv const LINE: Settings = Settings { baud: 115200 }
+
+/// The error of an open that must not succeed, or `.None` when it did.
+priv fn open_error(path: str, settings: Settings) -> Option<Error> needs { System, std.sys.Poll } {
+    try {
+        let port = open(path, settings)?
+        port.close()
+        .None
+    } catch { error => .Some(error) }
+}
+
+priv fn open_descriptors() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.list("/proc/self/fd")?.len() }
+
+test "what is no terminal is refused with NotSerial" {
+    provide { System, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs } {
+        let directory = std.r#test.TempDir.with_prefix("serial")?
+        defer directory.close()?
+        let file = directory.join("file")?
+        std.sys.write_text(file, "not a port")?
+        assert open_error("/dev/null", LINE) == .Some(Error.NotSerial)
+        assert open_error(file, LINE) == .Some(Error.NotSerial)
+        assert open_error("/dev", LINE) == .Some(Error.NotSerial)
+    }
+}
+
+test "a path that names nothing is NotFound, also one with a NUL octet" {
+    provide { System, std.sys.Poll.Live } {
+        assert open_error("/dev/serial-blood-none", LINE) == .Some(Error.NotFound)
+        assert open_error("/dev/null\u{0}x", LINE) == .Some(Error.NotFound)
+        assert open_error("", LINE) == .Some(Error.NotFound)
+    }
+}
+
+test "a file the user may not open is Denied" {
+    provide { System, std.sys.Poll.Live } {
+        assert open_error("/proc/self/status", LINE) == .Some(Error.Denied)
+    }
+}
+
+test "the descriptor does not block and is not handed to child programs" {
+    provide { System, std.sys.Poll.Live, std.sys.SystemFs } {
+        let pty = make_pty()?
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        let fd = port.fd
+        let info = std.sys.Fs.read_text("/proc/self/fdinfo/$fd")?
+        // Octal: O_CLOEXEC 02000000, O_LARGEFILE (0100000 on x86-64, 0400000 on arm64), O_NONBLOCK 04000, O_RDWR 2.
+        assert info.contains("flags:\t02104002") || info.contains("flags:\t02404002")
+        hang_up(pty)
+    }
+}
+
+test "a second open gives InUse and leaves the first alone" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        assert open_error(pty.path, Settings { baud: 9600 }) == .Some(Error.InUse)
+        assert baud_at(pty)? == 115200
+        port.write(std.bytes.of_str("still here"), SECOND)?
+        assert receive_from(pty, 10, QUIET_NS)?.to_str()? == "still here"
+        // Also a program that does not lock is kept out.
+        let kept_out: Option<i32> = try { open_descriptor(pty.path)? }
+        assert kept_out == .None
+        hang_up(pty)
+    }
+}
+
+test "a port that another program has locked is InUse and not disturbed" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let other = open_descriptor(pty.path)?
+        let _ = System.flock(other, LOCK_EXCLUSIVE_NOW)?
+        send_to(pty, std.bytes.of_str("for the other\n"))?
+        let before = termios_at(pty)?
+        assert open_error(pty.path, LINE) == .Some(Error.InUse)
+        assert termios_at(pty)? == before
+        let octets: [u8; 64] = [0; 64]
+        assert System.read(other, mut octets)? == 14
+        // The holder was not made exclusive by the attempt.
+        let third = open_descriptor(pty.path)?
+        close_descriptor(third)
+        close_descriptor(other)
+        hang_up(pty)
+    }
+}
+
+test "the speed is read back as it was set" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let port = open(pty.path, Settings { baud: 1200 })?
+        defer port.close()
+        assert baud_at(pty)? == 1200
+        let speeds: [u32; 4] = [9600, 76800, 115200, 250000]
+        for baud in speeds {
+            port.change(Settings { baud })?
+            assert baud_at(pty)? == baud
+            assert port.settings().baud == baud
+        }
+        hang_up(pty)
+    }
+}
+
+test "the line is raw with two stop bits when asked" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let settings = Settings { baud: 38400, stop_bits: .Two }
+        let port = open(pty.path, settings)?
+        defer port.close()
+        assert termios_at(pty)? == termios_of(settings)
+        assert port.settings() == settings
+        hang_up(pty)
+    }
+}
+
+test "a setting the driver drops is Refused and the port stays free" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        assert open_error(pty.path, Settings { baud: 9600, parity: .Even }) == .Some(Error.Refused { setting: .Parity })
+        assert open_error(pty.path, Settings { baud: 9600, data_bits: .Seven }) == .Some(Error.Refused { setting: .DataBits })
+        assert open_error(pty.path, Settings { baud: 0 }) == .Some(Error.Refused { setting: .Speed })
+        assert open_error(pty.path, LINE) == .None
+        hang_up(pty)
+    }
+}
+
+test "a refused change keeps the settings the port reports" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        let changed = try { port.change(Settings { baud: 9600, parity: .Odd })? }
+        assert changed == .Err(Error.Refused { setting: .Parity })
+        assert port.settings() == LINE
+        hang_up(pty)
+    }
+}
+
+/// The second queue of a port cannot be set up.
+priv layer NoWritable: std.sys.Poll needs { std.sys.Poll } {
+    fn register(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError } {
+        if interest.contains(.Writable) { fail std.sys.io(std.sys.IoKind.Invalid, "no queue") }
+        std.sys.Poll.register(mut p, fd, token, interest)?
+    }
+    ..
+}
+
+test "an open that fails at its last step leaves the port free and no descriptor behind" {
+    provide { System, std.sys.SystemFs, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let before = open_descriptors()?
+        for _ in 0..100 {
+            provide { NoWritable } { assert open_error(pty.path, LINE) is .Some(.System { .. }) }
+        }
+        assert open_descriptors()? < before + 50
+        assert open_error(pty.path, LINE) == .None
+        hang_up(pty)
+    }
+}
+
+test "many opens and closes, also failed ones, leak no descriptor" {
+    provide { System, std.sys.Poll.Live, std.sys.SystemFs } {
+        let pty = make_pty()?
+        let before = open_descriptors()?
+        for _ in 0..100 {
+            let port = open(pty.path, LINE)?
+            assert open_error(pty.path, LINE) == .Some(Error.InUse)
+            port.close()
+            assert open_error("/dev/null", LINE) == .Some(Error.NotSerial)
+            assert open_error(pty.path, Settings { baud: 9600, parity: .Even }) is .Some(.Refused { .. })
+        }
+        assert open_descriptors()? < before + 50
+        hang_up(pty)
+    }
+}

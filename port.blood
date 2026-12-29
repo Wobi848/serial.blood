@@ -1,0 +1,235 @@
+/// An open serial port. Linux only.
+namespace serial
+
+/// The calls of the operating system, declared in Blood. Provide it once around the code that uses ports:
+/// `provide { serial.System }`. `std.sys.Poll`, which opening, reading, writing and closing need too, is only named
+/// in the `needs` of `main`, which gets it by default.
+pub shareable extern service System {
+    priv fn open(path: std.ffi.CStr, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "open";
+    priv fn read(fd: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "read";
+    priv fn write(fd: i32, octets: [u8]) -> i64 fails { std.os.Errno } = "write";
+    priv fn close(fd: i32) -> i32 = "close";
+    priv fn flock(fd: i32, operation: i32) -> i32 fails { std.os.Errno } = "flock";
+    priv fn ioctl_octets(fd: i32, request: u64, ...@ptr mut argument: [u8]) -> i32 fails { std.os.Errno } = "ioctl";
+    priv fn ioctl_number(fd: i32, request: u64, ...number: u64) -> i32 fails { std.os.Errno } = "ioctl";
+}
+
+priv const O_RDWR: i32 = 0x2
+priv const O_NOCTTY: i32 = 0x100
+priv const O_NONBLOCK: i32 = 0x800
+priv const O_CLOEXEC: i32 = 0x80000
+
+priv const TCGETS2: u64 = 0x802c542a
+priv const TCSETS2: u64 = 0x402c542b
+/// With 1 as its number it waits until everything has been sent (`tcdrain`).
+priv const TCSBRK: u64 = 0x5409
+priv const TCFLSH: u64 = 0x540b
+priv const TCIFLUSH: u64 = 0
+priv const TIOCEXCL: u64 = 0x540c
+priv const TIOCNXCL: u64 = 0x540d
+
+priv const LOCK_EXCLUSIVE_NOW: i32 = 6
+
+priv const EPERM: i32 = 1
+priv const ENOENT: i32 = 2
+priv const EINTR: i32 = 4
+priv const EIO: i32 = 5
+priv const ENXIO: i32 = 6
+priv const EAGAIN: i32 = 11
+priv const EACCES: i32 = 13
+priv const EBUSY: i32 = 16
+priv const ENODEV: i32 = 19
+priv const EISDIR: i32 = 21
+priv const EINVAL: i32 = 22
+priv const ENOTTY: i32 = 25
+
+priv const PORT: std.sys.Token = std.sys.Token { raw: 1 }
+
+/// An open port, held by one owner until `close`.
+pub linear struct Port {
+    priv fd: i32
+    priv settings: Settings
+    priv readable: std.sys.Poller
+    priv writable: std.sys.Poller
+}
+
+priv fn error_of(code: i32) -> Error {
+    if code == ENOENT || code == ENXIO || code == ENODEV { return .NotFound }
+    if code == EACCES || code == EPERM { return .Denied }
+    if code == EBUSY || code == EAGAIN { return .InUse }
+    if code == ENOTTY || code == EINVAL || code == EISDIR { return .NotSerial }
+    .System { code }
+}
+
+/// The error of a port that was open and worked before.
+priv fn error_in_use(code: i32) -> Error {
+    if code == EIO || code == ENXIO || code == ENODEV { .Disconnected } else { .System { code } }
+}
+
+priv fn code_of(error: std.sys.IoError) -> i32 { match error.kind { .Other { code } => code, _ => EINVAL } }
+
+/// Opens the port at `path` (such as `/dev/ttyUSB0`) for this program alone and sets it. What arrived before is
+/// thrown away. Never waits for a modem, and never makes the port the controlling terminal of the program.
+pub fn open(path: str, settings: Settings) -> Port needs { System, std.sys.Poll } fails { Error } {
+    let fd = open_descriptor(path)?
+    errdefer close_descriptor(fd)
+    // Locked before anything is changed: a port that another program holds is not disturbed.
+    try {
+        let _ = System.flock(fd, LOCK_EXCLUSIVE_NOW)?
+        let _ = System.ioctl_number(fd, TIOCEXCL, 0)?
+    } catch { std.os.Errno { code } => fail error_of(code) }
+    // The kernel keeps a pseudo-terminal exclusive after its close, so a failed open has to take that back.
+    errdefer release_exclusive(fd)
+    try {
+        apply(fd, settings)?
+        let _ = System.ioctl_number(fd, TCFLSH, TCIFLUSH)?
+    } catch { std.os.Errno { code } => fail error_of(code), error => fail error }
+    let readable = poller_for(fd, .Readable)?
+    errdefer close_poller(mut readable)
+    let writable = poller_for(fd, .Writable)?
+    Port { fd, settings, readable: move readable, writable: move writable }
+}
+
+/// Opens `path` without waiting for a modem and without taking it as controlling terminal.
+priv fn open_descriptor(path: str) -> i32 needs { System } fails { Error } {
+    provide { std.mem.Arena } {
+        try {
+            System.open(std.ffi.CStr.from_str(path)?, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC, 0)?
+        } catch {
+            // A NUL octet: no file can have such a name.
+            std.Malformed { .. } => fail Error.NotFound,
+            std.os.Errno { code } => fail error_of(code)
+        }
+    }
+}
+
+priv fn close_descriptor(fd: i32) needs { System } { let _ = System.close(fd) }
+
+/// Lets other programs open the port again. An error changes nothing: the descriptor is about to be closed.
+priv fn release_exclusive(fd: i32) needs { System } {
+    let _ = System.ioctl_number(fd, TIOCNXCL, 0) ?? -1
+}
+
+/// An error changes nothing: the queue is not used again.
+priv fn close_poller(mut poller: std.sys.Poller) needs { std.sys.Poll } {
+    std.sys.Poll.close(mut poller) ?? ()
+}
+
+priv fn poller_for(fd: i32, flag: std.sys.InterestFlag) -> std.sys.Poller needs { std.sys.Poll } fails { Error } {
+    try {
+        let poller = std.sys.Poll.open()?
+        errdefer close_poller(mut poller)
+        std.sys.Poll.register(mut poller, fd, PORT, std.sys.Interest.of(flag))?
+        poller
+    } catch { error => fail Error.System { code: code_of(error) } }
+}
+
+/// Sets the port and reads back what the driver made of it.
+priv fn apply(fd: i32, settings: Settings) needs { System } fails { Error, std.os.Errno } {
+    if settings.baud == 0 { fail Error.Refused { setting: .Speed } }
+    let wanted = termios_of(settings)
+    let taken: [u8; 44] = [0; 44]
+    // Asked first, so that a file that is no port is not called a refused setting.
+    let _ = System.ioctl_octets(fd, TCGETS2, mut taken)?
+    let _ = System.ioctl_octets(fd, TCSETS2, mut wanted)?
+    let _ = System.ioctl_octets(fd, TCGETS2, mut taken)?
+    if refused_setting(settings, taken) is .Some(setting) { fail Error.Refused { setting } }
+}
+
+/// The settings the port was opened with or last changed to.
+pub fn Port.settings(port: Port) -> Settings { port.settings }
+
+/// Changes the settings of the open port. After an error the port may have some of the new settings: set it again.
+pub fn Port.change(mut port: Port, settings: Settings) needs { System } fails { Error } {
+    try { apply(port.fd, settings)? } catch { std.os.Errno { code } => fail error_in_use(code), error => fail error }
+    port.settings = settings
+}
+
+/// Appends what arrived to `into`, at most 4096 octets, and returns how many; waits up to `timeout_ns` for the first
+/// one and returns 0 when none came. A message may arrive in several pieces.
+pub fn Port.read(mut port: Port, mut into: std.bytes.Bytes, timeout_ns: u64) -> u64 needs { System, std.sys.Poll } fails { Error } {
+    let deadline = deadline_after(timeout_ns)
+    loop {
+        let count = read_now(port.fd, mut into)?
+        if count > 0 || !wait_until(mut port.readable, deadline)? { return count }
+    }
+}
+
+priv fn read_now(fd: i32, mut into: std.bytes.Bytes) -> u64 needs { System } fails { Error } {
+    let octets: [u8; 4096] = [0; 4096]
+    let count = try { System.read(fd, mut octets)? } catch {
+        std.os.Errno { code } => {
+            if code == EAGAIN || code == EINTR { return 0 }
+            fail error_in_use(code)
+        }
+    }
+    // The end of the file: the line has hung up.
+    if count == 0 { fail Error.Disconnected }
+    into.push_bytes(octets[0..count.to_u64()])
+    count.to_u64()
+}
+
+/// The point on the monotonic clock `timeout_ns` from now; the far future when that does not fit.
+priv fn deadline_after(timeout_ns: u64) -> u64 {
+    let now = std.perf.now_ns()
+    if timeout_ns > std.u64.MAX - now { std.u64.MAX } else { now + timeout_ns }
+}
+
+/// Whether the port got ready before `deadline`. A wait that a signal cuts short goes on for the rest of the time.
+priv fn wait_until(mut poller: std.sys.Poller, deadline: u64) -> bool needs { std.sys.Poll } fails { Error } {
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        let now = std.perf.now_ns()
+        if now >= deadline { return false }
+        let count = try { std.sys.Poll.wait(mut poller, mut events, .Some(deadline - now))? } catch {
+            error => fail Error.System { code: code_of(error) }
+        }
+        if count > 0 { return true }
+    }
+}
+
+/// Hands all of `octets` to the port; fails with `WriteTimeout` when it takes nothing for `timeout_ns`. The octets
+/// may still be on their way when this returns: see `drain`.
+pub fn Port.write(mut port: Port, octets: [u8], timeout_ns: u64) needs { System, std.sys.Poll } fails { Error } {
+    let written: u64 = 0
+    let deadline = deadline_after(timeout_ns)
+    while written < octets.len {
+        let count = try { System.write(port.fd, octets[written..octets.len])? } catch {
+            std.os.Errno { code } => {
+                if code != EAGAIN && code != EINTR { fail error_in_use(code) }
+                0
+            }
+        }
+        if count > 0 {
+            written += count.to_u64()
+            deadline = deadline_after(timeout_ns)
+        } else if !wait_until(mut port.writable, deadline)? {
+            fail Error.WriteTimeout { written }
+        }
+    }
+}
+
+/// Waits until the driver has sent everything. An adapter may still hold the last octets for a moment.
+/// The only call without a time limit: it takes as long as the octets take on the line.
+pub fn Port.drain(mut port: Port) needs { System } fails { Error } {
+    loop {
+        try {
+            let _ = System.ioctl_number(port.fd, TCSBRK, 1)?
+            return
+        } catch { std.os.Errno { code } => if code != EINTR { fail error_in_use(code) } }
+    }
+}
+
+/// Throws away what arrived and was not read.
+pub fn Port.discard_input(mut port: Port) needs { System } fails { Error } {
+    try { let _ = System.ioctl_number(port.fd, TCFLSH, TCIFLUSH)? } catch { std.os.Errno { code } => fail error_in_use(code) }
+}
+
+/// Closes the port and lets other programs have it. Its settings stay.
+pub fn Port.close(move port: Port) needs { System, std.sys.Poll } {
+    let Port { fd, readable, writable, .. } = move port
+    close_poller(mut readable)
+    close_poller(mut writable)
+    release_exclusive(fd)
+    close_descriptor(fd)
+}
