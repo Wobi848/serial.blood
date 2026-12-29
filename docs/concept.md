@@ -20,7 +20,7 @@ MS/TP in `bacnet.blood` and later `modbus.blood`; it knows nothing of either.
 - Errors are values (`serial.Error`), never ready-made texts.
 - Tests use pseudo-terminals that the tests make themselves, never a real port.
 
-## Version 0.1.0 (Linux, x86-64 and arm64)
+## Version 0.1.0 (Linux)
 
 - Open a port with speed (any number), data bits, parity and stop bits; change them later; close it, losing nothing.
 - Read what arrived within a time; write with a time limit for standing still; wait until everything has left; throw away what arrived, or what is not yet sent.
@@ -58,8 +58,8 @@ MS/TP in `bacnet.blood` and later `modbus.blood`; it knows nothing of either.
 - **A break has no duration of its own:** the caller ends it, so the library needs no clock.
 - **RS-485 mode is read back**, and turning it on keeps the bus termination. `Port.rs485` cannot always tell a driver
   without the mode from one with the mode off.
-- **Marks are the kernel's (`PARMRK`)**, taken apart by a pure `MarkDecoder` that is move-only, so that a copy does not
-  split its state in silence.
+- **Marks are the kernel's (`PARMRK`)**, taken apart by a pure `MarkDecoder`. It cannot be copied: two copies would each
+  know only a part of what arrived.
 
 ## Later
 
@@ -85,6 +85,6 @@ On x86-64, two RS-485 adapters joined to each other, in both directions with `po
 
 - On adapters: the control lines, the waiting octets, flow control, break, the RS-485 mode (no hardware with it), mark
   and space parity, 5 and 6 data bits, a mark for an error or break, and `hang_up_on_close`. They were tried with
-  pseudo-terminals, which lack most of them, and with stand-ins only.
+  pseudo-terminals, which lack most of them, and with simulated drivers only.
 - arm64, other adapters and drivers such as FTDI and CP210x, speeds above 115200, a long line.
 - Real root against `TIOCEXCL`: it does not keep root out, which was not tried on an adapter.

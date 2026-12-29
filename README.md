@@ -1,16 +1,15 @@
 # serial.blood
 
-Serial ports for [Blood](https://github.com/anomalyco/blood): open, set, read, write, close and list them.
-Blood's standard library cannot set the speed of a serial port. This library does, in Blood alone: no `stty`,
-no other program, no C code. The speed is a number, so 76800 or 250000 baud work if the adapter can make them.
+Serial ports for [Blood](https://github.com/anomalyco/blood), in Blood alone: no `stty`, no other program, no C code.
+The speed is a number, so 76800 or 250000 baud work if the adapter can make them.
 
 **State: pre-alpha, Linux only, built with Blood 0.0.26.** Tested on x86-64 with a WCH CH343 (`cdc_acm`) and a
-WCH CH340 (`ch341`) RS-485 adapter, up to 115200 baud; most of what is new since 0.1.0 is not shown on adapters.
-This page describes `main`, see [CHANGELOG.md](CHANGELOG.md). Details: [docs/concept.md](docs/concept.md).
+WCH CH340 (`ch341`) RS-485 adapter, up to 115200 baud. Not tested: arm64, other adapters and drivers (FTDI, CP210x),
+faster speeds, a long line, most of what is new since 0.1.0. New in `main`: [CHANGELOG.md](CHANGELOG.md).
 
 ## Add it to a package
 
-The package declares system calls (`ffi`), so whoever depends on it must allow that; `.Fs` is for the list of ports:
+It declares system calls (`ffi`), which you must allow; `.Fs` is for the list of ports:
 `blood pkg add github:Wobi848/serial.blood@v0.1.0 --name serial --caps Fs --allow-ffi`, or by hand:
 
 ```text
@@ -52,20 +51,20 @@ pub fn main() needs { std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
 ```
 
 `Settings { baud: 38400 }` is 8N1, without flow control; `port.change` sets an open port anew. The rest:
-
 - `data_bits` `.Five` to `.Eight`, `parity` `.None`, `.Even`, `.Odd`, `.Mark`, `.Space`, `stop_bits` `.One`, `.Two`.
 - `flow` `.RtsCts` or `.XonXoff` (takes 0x11 and 0x13 out of what arrives: not for binary data).
 - `line_errors: .Marked` marks wrong parity, frame errors and breaks; `MarkDecoder.new().decode` takes what `read`
   gave apart into good octets and `BadOctet`s. `hang_up_on_close: true` lowers DTR and RTS on close.
 - `set_rts`, `set_dtr`, `input_lines` (CTS, DSR, DCD, RI); Linux raises DTR and RTS when a port is opened.
 - `input_waiting` (counts at most 4095), `output_waiting` (what the driver says is still to send).
-- `set_break(true)`, later `set_break(false)`: you choose the length, and end it before `close`.
+- `set_break(true)` holds the line until `set_break(false)`. `drain` first: a break may destroy octets on their way.
 - `set_rs485(.Some(serial.Rs485 {}))` and `rs485`: the kernel's RS-485 mode, for ports built into a computer.
+  It stays on after `close`, and while on, `set_rts` and `set_dtr` do not reach the driver.
 
 ## List the ports
 
 `serial.list()` reads `/sys`, opens no port and needs no `serial.System`: USB adapters first. A `PortInfo` has `path`,
-`usb`, `manufacturer`, `product`, `serial_number`, `vendor_id`, `product_id` and `by_id` (stable when plugged in again).
+`usb`, `manufacturer`, `product`, `serial_number`, `vendor_id`, `product_id` and `by_id` (stays when plugged in again).
 
 ```rust
 fn print_ports() needs { std.sys.Fs, std.sys.Stdio } fails { serial.Error, std.sys.IoError } {
@@ -103,9 +102,9 @@ fn advice(error: serial.Error) -> str {
 ```
 
 - **Denied:** `sudo usermod -aG dialout "$USER"` (`uucp` on some distributions), then log in again.
-- **InUse:** a program that takes neither a lock nor `TIOCEXCL` is not noticed if it opened the port first.
-- **Unsupported:** for example control lines on a pseudo-terminal. Some drivers accept a call and do nothing.
-- **Refused:** read back; the speed may differ by 2 %. After a failed `change` or `set_rs485` set it again.
+- **InUse:** a program that takes neither a lock nor `TIOCEXCL` is not noticed if it came first; root is not kept out.
+- **Unsupported** is not certain: some drivers accept a call and do nothing. **Refused:** settings are read back; a
+  speed may differ by 2 %. After a failed `change` or `set_rs485` set them again.
 
 ## Limits
 
@@ -114,7 +113,8 @@ fn advice(error: serial.Error) -> str {
 - With flow control the other end can stop the line: then `drain` and `set_break(true)` can wait forever.
   `output_waiting` lets you look first; `discard_output` before `close` drops the output on `cdc_acm`, not `ch341`.
 - `drain` can return early (70 ms at 9600 baud): allow for that before you switch the direction of the line.
-- Opening throws away what had arrived before. A wrong parity may go unseen: only your checksum finds it.
+- Opening throws away what had arrived, and never makes the port the controlling terminal. A character with a
+  wrong parity may arrive as 0 or unchanged: only your protocol's checksum finds it.
 - `Settings.duration_ns` and `bit_time_ns` give the time octets or bit times take (Modbus RTU, MS/TP).
 
-To work on it: `blood check && blood lint && blood test`; no test opens a real port. MIT, see [LICENSE](LICENSE).
+More: [docs/concept.md](docs/concept.md). To work on it: `blood check && blood lint && blood test`. MIT, see [LICENSE](LICENSE).

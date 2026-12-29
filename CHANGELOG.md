@@ -12,10 +12,12 @@
   output waiting until the kernel gives up, usually after 30 s. XON/XOFF takes the octets 0x11 and 0x13 out of what
   arrives: for text, not for binary protocols. Whether the port sends 0x13 itself depends on the driver.
 - `Port.set_break` starts and ends a break. Starting one waits until the driver has sent its output, with no time
-  limit of the caller. Some drivers accept a break and do nothing.
+  limit of the caller. It holds the line until it is ended, and one during output may destroy characters: `drain`
+  first. Some drivers accept a break and do nothing.
 - RS-485 mode of the kernel: `Rs485`, `Port.set_rs485` and `Port.rs485`, for ports built into a computer whose RTS
   switches the transceiver. Turning it on keeps the bus termination that the driver reports; turning it off and on
-  again may lose it. Not tried on hardware with the mode.
+  again may lose it. The mode stays on after `close`, and while it is on `set_rts` and `set_dtr` do not reach the
+  driver (read in the source of Linux 6.12). Not tried on hardware with the mode.
 - `Parity.Mark`, `Parity.Space`, `DataBits.Five` and `DataBits.Six`. With five data bits many UARTs send 1.5 stop bits
   for `StopBits.Two`; `bits_per_character` counts 2.
 - `Settings.line_errors` with `LineErrors.Marked`: the kernel marks characters with a wrong parity or frame and breaks,

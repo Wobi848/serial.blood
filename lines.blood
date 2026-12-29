@@ -67,7 +67,7 @@ priv fn line_error(code: i32) -> Error {
 }
 
 /// Asserts (`on`) or releases RTS, and leaves DTR as it is. An adapter without this pin may accept the call and do
-/// nothing. When a port is opened, see `set_dtr` for what happens to this line.
+/// nothing. When a port is opened, see `set_dtr` for what happens to this line; in the RS-485 mode, see `set_rs485`.
 pub fn Port.set_rts(mut port: Port, on: bool) needs { System } fails { Error } {
     set_line(port.fd, .Rts, on)?
 }
