@@ -191,6 +191,22 @@ test "the line is raw with two stop bits when asked" {
     }
 }
 
+// A pseudo-terminal keeps CRTSCTS and has no wires: this shows that the flags reach the kernel, not that a line stops.
+test "flow control reaches the kernel and a change takes it away again" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let port = open(pty.path, Settings { baud: 38400, flow: .RtsCts })?
+        defer port.close()
+        for flow in [FlowControl.RtsCts, FlowControl.XonXoff, FlowControl.None] {
+            let settings = Settings { baud: 38400, flow }
+            port.change(settings)?
+            assert termios_at(pty)? == termios_of(settings)
+            assert port.settings() == settings
+        }
+        hang_up(pty)
+    }
+}
+
 test "a setting the driver drops is Refused and the port stays free" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?

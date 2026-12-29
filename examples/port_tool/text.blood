@@ -79,7 +79,7 @@ pub fn sentence(error: serial.Error, subject: str) -> str {
         .NotSerial => "$subject is not a serial port.",
         .Unsupported => "The driver of $subject or the port itself cannot do this.",
         .Refused { setting } => {
-            let what = match setting { .Speed => "speed", .DataBits => "number of data bits", .Parity => "parity", .StopBits => "number of stop bits" }
+            let what = match setting { .Speed => "speed", .DataBits => "number of data bits", .Parity => "parity", .StopBits => "number of stop bits", .FlowControl => "flow control" }
             "The driver of $subject does not take this $what."
         },
         .Disconnected => "The line of $subject is gone: the adapter was unplugged or the other end closed.",

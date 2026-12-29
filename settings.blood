@@ -13,6 +13,27 @@ pub enum Parity { None, Even, Odd }
 @derive(Copy, Eq, Show)
 pub enum StopBits { One, Two }
 
+/// How one end tells the other to stop sending for a while. With either kind the other end can stop the line:
+///
+/// - `write` may then wait for it, up to its time limit.
+/// - `drain` can wait forever: it has no time limit, and what the driver holds does not leave while the line is
+///   stopped. Where the other end may stay silent, do not call it.
+/// - `close` with output waiting can wait until the kernel gives up, after a time of its own, usually 30 s.
+///   `discard_output` before it helps only where the driver can do that.
+@derive(Copy, Eq, Show)
+pub enum FlowControl {
+    /// Nobody is stopped, and every octet is data.
+    None
+    /// The wires RTS and CTS. The driver drives RTS itself then; what `Port.set_rts` does besides depends on it.
+    /// An adapter without these pins, or with nothing wired to them, may accept this and then never send, or ignore it.
+    RtsCts
+    /// The octets 0x13 (stop) and 0x11 (go on) within the data. They are taken out of what arrives, so this is for text
+    /// and not for binary protocols such as Modbus RTU or MS/TP; one of them in what is written reaches the other end
+    /// unchanged and may stop or start it. Whether the port sends 0x13 itself when the program reads too slowly depends
+    /// on the driver. `Port.change` to `.None` lets a line that 0x13 stopped go on.
+    XonXoff
+}
+
 /// The settings of a line; both ends must have the same. `Settings { baud: 38400 }` is 8N1.
 @derive(Copy, Eq, Show)
 pub struct Settings {
@@ -21,6 +42,7 @@ pub struct Settings {
     pub data_bits: DataBits = .Eight
     pub parity: Parity = .None
     pub stop_bits: StopBits = .One
+    pub flow: FlowControl = .None
 }
 
 /// The bits of one character on the line, with its start bit: 10 for 8N1, 11 for 8E1.
