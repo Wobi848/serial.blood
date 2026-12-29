@@ -1,0 +1,40 @@
+/// How many octets wait in a serial port, to be read and to be sent.
+namespace serial
+
+/// The same request as `FIONREAD`.
+priv const TIOCINQ: u64 = 0x541B
+priv const TIOCOUTQ: u64 = 0x5411
+
+/// The number in the `int` that the kernel filled; 0 for a negative one.
+priv fn waiting_of(octets: [u8]) -> u64 {
+    let number = u32_at(octets, 0)
+    if number > 0x7fff_ffff { 0 } else { number.to_u64() }
+}
+
+priv fn waiting(fd: i32, request: u64) -> u64 needs { System } fails { Error } {
+    let octets: [u8; 4] = [0; 4]
+    try {
+        let _ = System.ioctl_octets(fd, request, mut octets)?
+    } catch { std.os.Errno { code } => fail line_error(code) }
+    waiting_of(octets)
+}
+
+/// How many octets have arrived and wait to be read. It does not wait and takes nothing away.
+/// Linux counts at most 4095: more may have arrived and be held behind them, and they are counted as `read` makes room.
+pub fn Port.input_waiting(port: Port) -> u64 needs { System } fails { Error } {
+    waiting(port.fd, TIOCINQ)?
+}
+
+/// How many octets the driver says it still has to send. It does not wait.
+///
+/// `drain` and `close` have no time limit of the caller: with this a program can watch the output get less and decide
+/// itself when to stop waiting, before it calls them. To close at once then takes `discard_output`, which not every
+/// driver can do.
+///
+/// What the driver has handed to the adapter and the adapter has not yet sent is usually missing, so 0 does not mean
+/// that the line is quiet (`drain` came back about 70 ms early at 9600 baud with a CH343 and a CH340). How the rest is
+/// counted depends on the driver. Some have no count and always give 0, as a pseudo-terminal does. Linux `cdc_acm`
+/// counts each buffer in use as a full one, so it can report more than was written (read in its source, not tried).
+pub fn Port.output_waiting(port: Port) -> u64 needs { System } fails { Error } {
+    waiting(port.fd, TIOCOUTQ)?
+}

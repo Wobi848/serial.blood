@@ -1,0 +1,87 @@
+namespace serial
+
+/// Whether `port` reports `count` waiting octets within a second: what the other end sends arrives a moment later.
+priv fn comes_to(port: Port, count: u64) -> bool needs { System } fails { Error } {
+    let deadline = deadline_after(SECOND)
+    while port.input_waiting()? != count {
+        if std.perf.now_ns() >= deadline { return false }
+    }
+    true
+}
+
+test "the number is the int of the kernel, and a negative one is 0" {
+    assert waiting_of([0, 0, 0, 0]) == 0
+    assert waiting_of([1, 2, 3, 4]) == 0x0403_0201
+    assert waiting_of([0xff, 0xff, 0xff, 0x7f]) == 0x7fff_ffff
+    // -2147483648 and -1.
+    assert waiting_of([0, 0, 0, 0x80]) == 0
+    assert waiting_of([0xff, 0xff, 0xff, 0xff]) == 0
+}
+
+test "octets that arrived are counted until they are read or thrown away" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        assert port.input_waiting()? == 0
+        send_to(pty, std.bytes.of_str("0123456789"))?
+        assert comes_to(port, 10)?
+        // Asking takes nothing away.
+        assert port.input_waiting()? == 10
+        let four: [u8; 4] = [0; 4]
+        assert System.read(port.fd, mut four)? == 4
+        assert port.input_waiting()? == 6
+        let into = std.bytes.Bytes.new()
+        assert port.read(mut into, SECOND)? == 6
+        assert port.input_waiting()? == 0
+        send_to(pty, std.bytes.of_str("again"))?
+        assert comes_to(port, 5)?
+        port.discard_input()?
+        assert port.input_waiting()? == 0
+        hang_up(pty)
+    }
+}
+
+test "no more than 4095 octets are counted, though more have arrived" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        let octets: [u8; 10000] = [0x55; 10000]
+        send_to(pty, octets)?
+        assert comes_to(port, 4095)?
+        assert read_count(mut port, 10000)?.len() == 10000
+        hang_up(pty)
+    }
+}
+
+test "a pseudo-terminal reports no waiting output, also when the other end takes nothing" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        // Waiting input does not show up as output.
+        send_to(pty, std.bytes.of_str("0123456789"))?
+        assert comes_to(port, 10)?
+        assert port.output_waiting()? == 0
+        port.write(std.bytes.of_str("not read yet"), SECOND)?
+        assert port.output_waiting()? == 0
+        // Filled until the port takes nothing more.
+        let octets: [u8; 100000] = [0x55; 100000]
+        let full = try { port.write(octets, QUIET_NS)? }
+        assert full is .Err(.WriteTimeout { .. })
+        assert port.output_waiting()? == 0
+        hang_up(pty)
+    }
+}
+
+test "the waiting octets of a port whose other end closed are Disconnected" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        hang_up(pty)
+        assert (try { port.input_waiting()? }) == .Err(Error.Disconnected)
+        assert (try { port.output_waiting()? }) == .Err(Error.Disconnected)
+    }
+}
