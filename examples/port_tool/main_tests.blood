@@ -1,0 +1,38 @@
+/// The commands as a whole, with the output captured. No real port is opened.
+namespace port_tool
+
+test "wrong arguments give the usage line and exit status 2" {
+    provide { serial.System, std.sys.Poll.Live, std.sys.SystemFs, std.sys.Stdio.Capture } {
+        assert run(["listen", "/dev/null"]) == 2
+        assert std.sys.Stdio.Capture.stderr_text()?.starts_with("usage: port_tool")
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+test "an error of the library is a sentence and exit status 1" {
+    provide { serial.System, std.sys.Poll.Live, std.sys.SystemFs, std.sys.Stdio.Capture } {
+        assert run(["listen", "/dev/null", "9600"]) == 1
+        assert std.sys.Stdio.Capture.stderr_text()? == "/dev/null is not a serial port.\n"
+    }
+}
+
+test "loop warns before it touches the port" {
+    provide { serial.System, std.sys.Poll.Live, std.sys.SystemFs, std.sys.Stdio.Capture } {
+        assert run(["loop", "/dev/serial-blood-none", "9600"]) == 1
+        let warning = std.sys.Stdio.Capture.stdout_text()?
+        assert warning.starts_with("WARNING: loop SENDS") && warning.contains("never on a plant")
+        assert std.sys.Stdio.Capture.stderr_text()? == "There is no serial port /dev/serial-blood-none.\n"
+    }
+}
+
+test "on a line that gives nothing back every octet is an error after the computed time and the margin" {
+    // A new pseudo-terminal whose other side stays locked: what is sent goes nowhere.
+    provide { serial.System, std.sys.Poll.Live } {
+        let port = serial.open("/dev/ptmx", serial.Settings { baud: 115200 })?
+        defer port.close()
+        let octets = Pattern.Count.octets(.Eight)
+        let tally = exchange(mut port, octets.view_of())?
+        assert tally.sent == 256 && tally.received == 0 && tally.errors == 256
+        assert tally.computed_ns == 22_222_223
+    }
+}

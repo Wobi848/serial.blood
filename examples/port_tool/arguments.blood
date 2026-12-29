@@ -1,0 +1,45 @@
+/// The arguments of the program.
+namespace port_tool
+
+priv const USAGE: str = "usage: port_tool list | port_tool listen PORT BAUD [FORMAT] | port_tool loop PORT BAUD [FORMAT]  (FORMAT: 7 or 8, N, E or O, 1 or 2; default 8N1)"
+
+/// A port and how to set it.
+@derive(Eq, Show)
+pub struct Line {
+    pub path: str
+    pub settings: serial.Settings
+}
+
+@derive(Eq, Show)
+pub enum Command {
+    List
+    Listen { line: Line }
+    Loop { line: Line }
+}
+
+/// The command the arguments ask for, or `.None` when they are wrong.
+pub fn command_of(arguments: [str]) -> Option<Command> {
+    if arguments.len == 1 && arguments[0] == "list" { return .Some(Command.List) }
+    if arguments.len < 3 || arguments.len > 4 { return .None }
+    let format = if arguments.len == 4 { arguments[3].clone() } else { "8N1" }
+    let .Some(settings) = settings_of(arguments[2], format) else { return .None }
+    let line = Line { path: arguments[1].clone(), settings }
+    if arguments[0] == "listen" { return .Some(Command.Listen { line: move line }) }
+    if arguments[0] == "loop" { return .Some(Command.Loop { line: move line }) }
+    .None
+}
+
+/// The settings for a speed such as `9600` and a format such as `8E1`.
+pub fn settings_of(baud: str, format: str) -> Option<serial.Settings> {
+    let number = std.num.parse_u64(baud) ?? 0
+    if number == 0 || number > std.u32.MAX.to_u64() || format.len() != 3 { return .None }
+    let data_bits: serial.DataBits = match format.byte(0) { '7' => .Seven, '8' => .Eight, _ => return .None }
+    let parity: serial.Parity = match format.byte(1) {
+        'N' | 'n' => .None,
+        'E' | 'e' => .Even,
+        'O' | 'o' => .Odd,
+        _ => return .None,
+    }
+    let stop_bits: serial.StopBits = match format.byte(2) { '1' => .One, '2' => .Two, _ => return .None }
+    .Some(serial.Settings { baud: number.to_u32(), data_bits, parity, stop_bits })
+}

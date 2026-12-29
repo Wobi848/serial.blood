@@ -1,0 +1,23 @@
+namespace port_tool
+
+test "changed, missing and surplus octets are errors" {
+    assert errors_between([1, 2, 3], [1, 2, 3]) == 0
+    assert errors_between([1, 2, 3], [1, 9, 3]) == 1
+    assert errors_between([1, 2, 3], [1]) == 2
+    assert errors_between([1], [1, 2, 3]) == 2
+    assert errors_between([1, 2, 3], [2, 3]) == 3
+}
+
+test "the counting and the scrambled pattern hold every value once" {
+    for pattern in [Pattern.Count, Pattern.Scrambled] {
+        let seen: Set<u8> = Set.new()
+        for octet in pattern.octets(.Eight) { let _ = seen.insert(octet) }
+        assert seen.len() == 256
+    }
+}
+
+test "a line with seven data bits gets no eighth bit" {
+    for pattern in [Pattern.Zeros, Pattern.Ones, Pattern.Fives, Pattern.As, Pattern.Count, Pattern.Scrambled] {
+        for octet in pattern.octets(.Seven) { assert octet < 0x80 }
+    }
+}

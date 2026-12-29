@@ -1,0 +1,41 @@
+/// The test patterns of `loop` and how what came back is judged.
+namespace port_tool
+
+/// Octets in one pattern.
+priv const PATTERN_LENGTH: u64 = 256
+
+@derive(Copy, Eq, Show)
+pub enum Pattern { Zeros, Ones, Fives, As, Count, Scrambled }
+
+pub fn Pattern.name(pattern: Pattern) -> str {
+    match pattern { .Zeros => "00", .Ones => "FF", .Fives => "55", .As => "AA", .Count => "count", .Scrambled => "scrambled" }
+}
+
+/// The octets of the pattern, cut to the data bits of the line.
+pub fn Pattern.octets(pattern: Pattern, data_bits: serial.DataBits) -> Vec<u8> {
+    let mask: u64 = match data_bits { .Seven => 0x7F, .Eight => 0xFF }
+    let octets: Vec<u8> = []
+    for i in 0..PATTERN_LENGTH {
+        let value: u64 = match pattern {
+            .Zeros => 0,
+            .Ones => 0xFF,
+            .Fives => 0x55,
+            .As => 0xAA,
+            .Count => i,
+            // An odd factor visits every value once, in a mixed order.
+            .Scrambled => i * 167 + 13,
+        }
+        octets.push((value & mask).to_u8())
+    }
+    octets
+}
+
+/// How many octets are wrong, place by place: changed, missing and surplus ones. One lost octet moves all after it.
+pub fn errors_between(sent: [u8], received: [u8]) -> u64 {
+    let common = std.num.min(sent.len, received.len)
+    let errors = sent.len - common + (received.len - common)
+    for i in 0..common {
+        if sent[i] != received[i] { errors += 1 }
+    }
+    errors
+}

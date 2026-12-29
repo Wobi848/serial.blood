@@ -1,0 +1,72 @@
+/// The lines the program prints.
+namespace port_tool
+
+priv const DIGITS: str = "0123456789ABCDEF"
+/// Octets in one hex line.
+priv const PER_LINE: u64 = 16
+/// The width of the time column.
+priv const TIME_WIDTH: u64 = 14
+
+/// The octets as two hex digits each, with a space between.
+pub fn hex(octets: [u8]) -> str {
+    let text = ""
+    for i in 0..octets.len {
+        if i > 0 { text.push(" ") }
+        let value = octets[i].to_u64()
+        text.push(DIGITS[value / 16..value / 16 + 1])
+        text.push(DIGITS[value % 16..value % 16 + 1])
+    }
+    text
+}
+
+/// Nanoseconds as milliseconds with three decimals.
+pub fn milliseconds(ns: u64) -> str {
+    let micros = ns / 1_000
+    let fraction = micros % 1_000
+    let zeros = if fraction < 10 { "00" } else if fraction < 100 { "0" } else { "" }
+    "${micros / 1_000}.$zeros$fraction ms"
+}
+
+/// The lines for octets that arrived together, `gap_ns` after the ones before them (`.None` for the first).
+pub fn hex_lines(gap_ns: Option<u64>, octets: [u8]) -> Vec<str> {
+    let time = match gap_ns { .Some(ns) => "+${milliseconds(ns)}", .None => "first" }
+    let lines: Vec<str> = []
+    loop (from: u64 = 0) {
+        if from >= octets.len { break }
+        let to = std.num.min(from + PER_LINE, octets.len)
+        let column = if from == 0 { time[0..time.len()] } else { "" }
+        let padding = std.text.repeat(" ", TIME_WIDTH - std.num.min(column.len(), TIME_WIDTH))
+        lines.push("$padding$column  ${hex(octets[from..to])}")
+        continue(to)
+    }
+    lines
+}
+
+/// One port of the list: the device file and what the adapter says about itself.
+pub fn port_line(port: serial.PortInfo) -> str {
+    let line = port.path.clone()
+    for name in [port.manufacturer.clone(), port.product.clone()] {
+        if name is .Some(text) { line.push("  $text") }
+    }
+    if port.serial_number is .Some(number) { line.push("  (serial number $number)") }
+    if port.usb && port.manufacturer.is_none() && port.product.is_none() { line.push("  USB adapter without a name") }
+    if port.by_id is .Some(path) { line.push("\n    $path") }
+    line
+}
+
+/// What went wrong with `subject`, as a sentence.
+pub fn sentence(error: serial.Error, subject: str) -> str {
+    match error {
+        .NotFound => "There is no serial port $subject.",
+        .Denied => "You may not open $subject; on most Linux systems your user has to be in the group dialout (or uucp).",
+        .InUse => "Another program has $subject open.",
+        .NotSerial => "$subject is not a serial port.",
+        .Refused { setting } => {
+            let what = match setting { .Speed => "speed", .DataBits => "number of data bits", .Parity => "parity", .StopBits => "number of stop bits" }
+            "The driver of $subject does not take this $what."
+        },
+        .Disconnected => "The line of $subject is gone: the adapter was unplugged or the other end closed.",
+        .WriteTimeout { written } => "$subject stopped taking data after $written octets.",
+        .System { code } => "The operating system reported error $code for $subject.",
+    }
+}

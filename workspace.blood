@@ -1,4 +1,4 @@
 Workspace {
-    members: ["."]
+    members: [".", "examples/port_tool"]
     toolchain: "0.0.26"
 }

@@ -1,0 +1,34 @@
+namespace port_tool
+
+test "formats name data bits, parity and stop bits" {
+    assert settings_of("9600", "8N1") == .Some(serial.Settings { baud: 9600 })
+    assert settings_of("38400", "8E1") == .Some(serial.Settings { baud: 38400, parity: .Even })
+    assert settings_of("76800", "8o1") == .Some(serial.Settings { baud: 76800, parity: .Odd })
+    assert settings_of("300", "8N2") == .Some(serial.Settings { baud: 300, stop_bits: .Two })
+    assert settings_of("9600", "7E1") == .Some(serial.Settings { baud: 9600, data_bits: .Seven, parity: .Even })
+}
+
+test "a wrong speed or format gives no settings" {
+    for baud in ["0", "", "-1", "fast", "4294967296"] {
+        assert settings_of(baud, "8N1") == .None
+    }
+    for format in ["", "8N", "8N11", "9N1", "6N1", "8X1", "8N0", "8N3"] {
+        assert settings_of("9600", format) == .None
+    }
+}
+
+test "the arguments name a command, with 8N1 when the format is left out" {
+    let line = Line { path: "/dev/x", settings: serial.Settings { baud: 9600 } }
+    assert command_of(["list"]) == .Some(Command.List)
+    assert command_of(["listen", "/dev/x", "9600"]) == .Some(Command.Listen { line: line.clone() })
+    assert command_of(["loop", "/dev/x", "9600", "8N1"]) == .Some(Command.Loop { line })
+}
+
+test "wrong arguments name no command" {
+    assert command_of([]) == .None
+    assert command_of(["list", "all"]) == .None
+    assert command_of(["listen", "/dev/x"]) == .None
+    assert command_of(["send", "/dev/x", "9600"]) == .None
+    assert command_of(["loop", "/dev/x", "9600", "8N1", "more"]) == .None
+    assert command_of(["loop", "/dev/x", "9600", "8Z1"]) == .None
+}

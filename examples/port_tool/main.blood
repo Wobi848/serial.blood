@@ -1,0 +1,36 @@
+/// A small tool for serial ports, as an example of the library `serial`.
+namespace port_tool
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Stdio } {
+    provide { serial.System } {
+        let arguments = std.os.args()
+        run(arguments.view_of())
+    }
+}
+
+/// Does what the arguments ask and returns the exit status: 0 done, 1 failed, 2 wrong arguments.
+priv fn run(arguments: [str]) -> u8 needs { serial.System, std.sys.Fs, std.sys.Poll, std.sys.Stdio } {
+    let .Some(command) = command_of(arguments) else {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let subject = match command {
+        .List => "the list of ports",
+        .Listen { line } | .Loop { line } => line.path.clone(),
+    }
+    // One `catch` per error type: the last arm of each can take its error whole.
+    try {
+        try {
+            match command {
+                .List => { list_ports()?; 0 },
+                .Listen { line } => { listen(line)?; 0 },
+                .Loop { line } => if loop_back(line)? == 0 { 0 } else { 1 },
+            }
+        } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("The output could not be written."); 1 },
+            _ => ?
+        }
+    } catch {
+        error => { std.sys.Stdio.eprintln(sentence(error, subject)); 1 }
+    }
+}

@@ -1,0 +1,98 @@
+/// The three commands.
+namespace port_tool
+
+priv const SECOND: u64 = 1_000_000_000
+/// What an adapter and the computer may add to the time on the line before octets count as missing.
+priv const MARGIN_NS: u64 = 1_000_000_000
+/// How long `loop` looks for surplus octets after the last expected one.
+priv const SURPLUS_NS: u64 = 20_000_000
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(std.bytes.of_str("$line\n"))?
+}
+
+priv fn list_ports() needs { std.sys.Fs, std.sys.Stdio } fails { serial.Error, std.sys.IoError } {
+    let ports = serial.list()?
+    if ports.is_empty() { say("No serial ports found.")? }
+    for port in ports { say(port_line(port))? }
+}
+
+/// Prints what arrives until the line or the output fails. Sends nothing.
+priv fn listen(line: Line) needs { serial.System, std.sys.Poll, std.sys.Stdio } fails { serial.Error, std.sys.IoError } {
+    let port = serial.open(line.path, line.settings)?
+    defer port.close()
+    say("Listening on ${line.path}; nothing is sent. End with Ctrl-C.")?
+    let arrived = std.bytes.Bytes.new()
+    let last: Option<u64> = .None
+    loop {
+        arrived.clear()
+        if port.read(mut arrived, SECOND)? == 0 { continue }
+        let now = std.perf.now_ns()
+        let gap: Option<u64> = match last { .Some(before) => .Some(now - before), .None => .None }
+        last = .Some(now)
+        for text in hex_lines(gap, arrived.view_of()) { say(text)? }
+    }
+}
+
+/// What one pattern, or all of them, gave.
+@derive(Copy, Eq, Show)
+priv struct Tally {
+    priv sent: u64 = 0
+    priv received: u64 = 0
+    priv errors: u64 = 0
+    /// From the first write to the last octet that came back.
+    priv taken_ns: u64 = 0
+    priv computed_ns: u64 = 0
+}
+
+priv fn Tally.text(tally: Tally) -> str {
+    "${tally.sent} sent, ${tally.received} back, ${tally.errors} errors, ${milliseconds(tally.taken_ns)} (computed ${milliseconds(tally.computed_ns)})"
+}
+
+/// Sends `octets` and collects what comes back.
+priv fn exchange(mut port: serial.Port, octets: [u8]) -> Tally needs { serial.System, std.sys.Poll } fails { serial.Error } {
+    let computed_ns = port.settings().duration_ns(octets.len)
+    let limit_ns = std.u64.saturating_add(computed_ns, MARGIN_NS)
+    port.discard_input()?
+    let received = std.bytes.Bytes.new()
+    let start = std.perf.now_ns()
+    port.write(octets, limit_ns)?
+    let taken_ns: u64 = 0
+    loop {
+        let elapsed = std.perf.now_ns() - start
+        let complete = received.len() >= octets.len
+        if !complete && elapsed >= limit_ns { break }
+        let wait_ns = if complete { SURPLUS_NS } else { limit_ns - elapsed }
+        if port.read(mut received, wait_ns)? == 0 { break }
+        taken_ns = std.perf.now_ns() - start
+        // A line that never stops talking must not keep this going.
+        if received.len() > 2 * octets.len { break }
+    }
+    Tally {
+        sent: octets.len,
+        received: received.len(),
+        errors: errors_between(octets, received.view_of()),
+        taken_ns,
+        computed_ns,
+    }
+}
+
+/// Runs all patterns over a line whose transmit and receive are joined; returns the number of wrong octets.
+priv fn loop_back(line: Line) -> u64 needs { serial.System, std.sys.Poll, std.sys.Stdio } fails { serial.Error, std.sys.IoError } {
+    say("WARNING: loop SENDS on ${line.path}; use it only with TX joined to RX, never on a plant.")?
+    let port = serial.open(line.path, line.settings)?
+    defer port.close()
+    let total = Tally {}
+    for pattern in [Pattern.Zeros, Pattern.Ones, Pattern.Fives, Pattern.As, Pattern.Count, Pattern.Scrambled] {
+        let octets = pattern.octets(line.settings.data_bits)
+        let tally = exchange(mut port, octets.view_of())?
+        say("${pattern.name()}: ${tally.text()}")?
+        total.sent += tally.sent
+        total.received += tally.received
+        total.errors += tally.errors
+        total.taken_ns += tally.taken_ns
+        total.computed_ns = std.u64.saturating_add(total.computed_ns, tally.computed_ns)
+    }
+    say("total: ${total.text()}")?
+    total.errors
+}

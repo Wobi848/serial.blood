@@ -1,0 +1,57 @@
+namespace port_tool
+
+test "octets are two hex digits each" {
+    let none: Vec<u8> = []
+    assert hex(none.view_of()) == ""
+    assert hex([0x00, 0x0A, 0x7F, 0xFF]) == "00 0A 7F FF"
+}
+
+test "times are milliseconds with three decimals" {
+    assert milliseconds(0) == "0.000 ms"
+    assert milliseconds(5_000) == "0.005 ms"
+    assert milliseconds(1_050_000) == "1.050 ms"
+    assert milliseconds(2_000_999_999) == "2000.999 ms"
+}
+
+test "a hex line starts with the time since the octets before" {
+    assert hex_lines(.None, [1, 2]) == ["         first  01 02"]
+    assert hex_lines(.Some(12_345_000), [0xAB]) == ["    +12.345 ms  AB"]
+}
+
+test "sixteen octets fill a line and the next one has no time" {
+    let octets: Vec<u8> = []
+    for i in 0..17 { octets.push(i.to_u8()) }
+    assert hex_lines(.None, octets.view_of()) == [
+        "         first  00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F",
+        "                10",
+    ]
+}
+
+test "a port is listed with the names of its adapter" {
+    let port = serial.PortInfo {
+        path: "/dev/ttyUSB0",
+        usb: true,
+        manufacturer: .Some("Maker"),
+        product: .Some("Cable"),
+        serial_number: .Some("A1"),
+        by_id: .Some("/dev/serial/by-id/usb-Maker"),
+    }
+    assert port_line(port) == "/dev/ttyUSB0  Maker  Cable  (serial number A1)\n    /dev/serial/by-id/usb-Maker"
+    let bare = serial.PortInfo { path: "/dev/ttyACM0", usb: true, manufacturer: .None, product: .None, serial_number: .None, by_id: .None }
+    assert port_line(bare) == "/dev/ttyACM0  USB adapter without a name"
+}
+
+test "every error has its sentence, and Denied names the group dialout" {
+    assert sentence(.Denied, "/dev/x").contains("dialout")
+    let errors: Vec<serial.Error> = [
+        .NotFound, .Denied, .InUse, .NotSerial, .Refused { setting: .Parity }, .Disconnected,
+        .WriteTimeout { written: 7 }, .System { code: 71 },
+    ]
+    let seen: Set<str> = Set.new()
+    for error in errors {
+        let text = sentence(error, "/dev/x")
+        assert text.contains("/dev/x") && text.ends_with(".")
+        assert seen.insert(move text)
+    }
+    assert sentence(.Refused { setting: .Parity }, "/dev/x").contains("parity")
+}
