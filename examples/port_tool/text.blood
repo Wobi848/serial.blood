@@ -2,6 +2,8 @@
 namespace port_tool
 
 priv const DIGITS: str = "0123456789ABCDEF"
+/// USB vendor and product numbers are written in lower case, as `lsusb` does.
+priv const ID_DIGITS: str = "0123456789abcdef"
 /// Octets in one hex line.
 priv const PER_LINE: u64 = 16
 /// The width of the time column.
@@ -42,14 +44,28 @@ pub fn hex_lines(gap_ns: Option<u64>, octets: [u8]) -> Vec<str> {
     lines
 }
 
+/// A USB vendor or product number as four hex digits.
+priv fn usb_number(number: u16) -> str {
+    let value = number.to_u64()
+    let text = ""
+    for shift in [4096u64, 256, 16, 1] {
+        let digit = value / shift % 16
+        text.push(ID_DIGITS[digit..digit + 1])
+    }
+    text
+}
+
 /// One port of the list: the device file and what the adapter says about itself.
 pub fn port_line(port: serial.PortInfo) -> str {
     let line = port.path.clone()
     for name in [port.manufacturer.clone(), port.product.clone()] {
         if name is .Some(text) { line.push("  $text") }
     }
-    if port.serial_number is .Some(number) { line.push("  (serial number $number)") }
     if port.usb && port.manufacturer.is_none() && port.product.is_none() { line.push("  USB adapter without a name") }
+    if port.vendor_id is .Some(vendor) && port.product_id is .Some(product) {
+        line.push("  ${usb_number(vendor)}:${usb_number(product)}")
+    }
+    if port.serial_number is .Some(number) { line.push("  (serial number $number)") }
     if port.by_id is .Some(path) { line.push("\n    $path") }
     line
 }

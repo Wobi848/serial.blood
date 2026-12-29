@@ -18,6 +18,11 @@ pub struct PortInfo {
     pub serial_number: Option<str>
     /// The path under `/dev/serial/by-id`, which stays the same when the adapter is plugged in again.
     pub by_id: Option<str>
+    /// The USB vendor number, from the adapter's `idVendor`. `None` for a port that is not USB, and if
+    /// the file is missing, cannot be read or does not hold four hexadecimal digits.
+    pub vendor_id: Option<u16> = .None
+    /// The USB product number, from the adapter's `idProduct`, under the same conditions as `vendor_id`.
+    pub product_id: Option<u16> = .None
 }
 
 /// The serial ports of this computer: USB adapters first, then by path, with numbers in order.
@@ -82,6 +87,8 @@ priv fn port_info(name: str, folder: str, stable: Map<str, str>) -> PortInfo nee
             product: adapter_name("$dir/product"),
             serial_number: adapter_name("$dir/serial"),
             by_id,
+            vendor_id: usb_number("$dir/idVendor"),
+            product_id: usb_number("$dir/idProduct"),
         },
         .None => PortInfo {
             path,
@@ -106,6 +113,34 @@ priv fn adapter_folder(device: str) -> Option<str> needs { std.sys.Fs } {
             return .Some(dir)
         }
         dir = std.path.parent(dir) ?? ""
+    }
+    .None
+}
+
+/// The number in an `idVendor` or `idProduct` file: four hexadecimal digits, with or without a line end.
+priv fn usb_number(path: str) -> Option<u16> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? ""
+    let end = if text.ends_with("\n") { text.len() - 1 } else { text.len() }
+    if end != 4 {
+        return .None
+    }
+    let number: u16 = 0
+    for i in 0..end {
+        let digit = hex_digit(text.byte(i))?
+        number = number * 16 + digit
+    }
+    .Some(number)
+}
+
+priv fn hex_digit(byte: u8) -> Option<u16> {
+    if is_digit(byte) {
+        return .Some((byte - '0').to_u16())
+    }
+    if byte >= 'a' && byte <= 'f' {
+        return .Some((byte - 'a').to_u16() + 10)
+    }
+    if byte >= 'A' && byte <= 'F' {
+        return .Some((byte - 'A').to_u16() + 10)
     }
     .None
 }

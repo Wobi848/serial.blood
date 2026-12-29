@@ -41,6 +41,24 @@ test "a port is listed with the names of its adapter" {
     assert port_line(bare) == "/dev/ttyACM0  USB adapter without a name"
 }
 
+test "a port is listed with its vendor and product number beside the name" {
+    let port = serial.PortInfo {
+        path: "/dev/ttyACM0",
+        usb: true,
+        manufacturer: .None,
+        product: .Some("Cable"),
+        serial_number: .Some("A1"),
+        by_id: .None,
+        vendor_id: .Some(0x1A86),
+        product_id: .Some(0x55D3),
+    }
+    assert port_line(port) == "/dev/ttyACM0  Cable  1a86:55d3  (serial number A1)"
+    let bare = serial.PortInfo { path: "/dev/ttyUSB0", usb: true, manufacturer: .None, product: .None, serial_number: .None, by_id: .None, vendor_id: .Some(1), product_id: .Some(0xF) }
+    assert port_line(bare) == "/dev/ttyUSB0  USB adapter without a name  0001:000f"
+    let half = serial.PortInfo { path: "/dev/ttyUSB0", usb: true, manufacturer: .None, product: .Some("Cable"), serial_number: .None, by_id: .None, vendor_id: .Some(1) }
+    assert port_line(half) == "/dev/ttyUSB0  Cable"
+}
+
 test "every error has its sentence, and Denied names the group dialout" {
     assert sentence(.Denied, "/dev/x").contains("dialout")
     let errors: Vec<serial.Error> = [
