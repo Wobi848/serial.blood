@@ -176,6 +176,31 @@ test "a port opened here can be handed to another thread" {
     }
 }
 
+/// Never says that the port can take more, as Linux does while 256 octets or more wait to be sent, though the other
+/// end takes some all the time.
+priv layer NeverWritable(master: i32): std.sys.Poll needs { std.sys.Poll, std.sys.Clock, System } {
+    fn wait(mut p: std.sys.Poller, mut out: std.Vec<std.sys.PollEvent>, _timeout_ns: std.Option<u64>) -> u64 fails { std.sys.IoError } {
+        out.clear()
+        std.sys.Clock.sleep(std.time.millis(5))
+        let taken: [u8; 4096] = [0; 4096]
+        let _ = System.read(master, mut taken) ?? 0
+        0
+    }
+    ..
+}
+
+@timeout(ms: 20000)
+test "write goes on while the line takes octets, also when it is never reported writable" {
+    provide { System, std.sys.Clock.Live, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        let octets: Vec<u8> = Vec.filled(200_000, 0x55)
+        provide { NeverWritable(pty.master) } { port.write(octets, QUIET_NS)? }
+        hang_up(pty)
+    }
+}
+
 /// The other end closes just when a call starts to wait.
 priv layer HangsUp(master: i32): std.sys.Poll needs { std.sys.Poll, System } {
     fn wait(mut p: std.sys.Poller, mut out: std.Vec<std.sys.PollEvent>, timeout_ns: std.Option<u64>) -> u64 fails { std.sys.IoError } {

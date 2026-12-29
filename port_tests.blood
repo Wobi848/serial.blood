@@ -34,9 +34,27 @@ test "a path that names nothing is NotFound, also one with a NUL octet" {
     }
 }
 
-test "a file the user may not open is Denied" {
-    provide { System, std.sys.Poll.Live } {
-        assert open_error("/proc/self/status", LINE) == .Some(Error.Denied)
+/// Whether this process may open files against their mode (CAP_DAC_OVERRIDE), as root may.
+priv fn overrides_file_modes() -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let status = std.sys.Fs.read_text("/proc/self/status")?
+    // Capability 1 is bit 1 of the last hexadecimal digit of CapEff.
+    for digit in ["2", "3", "6", "7", "a", "b", "e", "f"] {
+        if status.contains("$digit\nCapBnd:") { return true }
+    }
+    false
+}
+
+/// Whether the terminal behind `fd` is taken for one opener (TIOCEXCL).
+priv fn exclusive_at(fd: i32) -> bool needs { System } fails { std.os.Errno } {
+    let octets: [u8; 4] = [0; 4]
+    let _ = System.ioctl_octets(fd, TIOCGEXCL, mut octets)?
+    u32_at(octets, 0) != 0
+}
+
+test "a file the user may not open is Denied, and NotSerial for one who may open it all the same" {
+    provide { System, std.sys.Poll.Live, std.sys.SystemFs } {
+        let expected = if overrides_file_modes()? { Error.NotSerial } else { Error.Denied }
+        assert open_error("/proc/self/status", LINE) == .Some(expected)
     }
 }
 
@@ -62,9 +80,15 @@ test "a second open gives InUse and leaves the first alone" {
         assert baud_at(pty)? == 115200
         port.write(std.bytes.of_str("still here"), SECOND)?
         assert receive_from(pty, 10, QUIET_NS)?.to_str()? == "still here"
-        // Also a program that does not lock is kept out.
-        let kept_out: Option<i32> = try { open_descriptor(pty.path)? }
-        assert kept_out == .None
+        // Also a program that does not lock is kept out, unless it has the right to pass (CAP_SYS_ADMIN).
+        let unlocking: Result<i32, Error> = try { open_descriptor(pty.path)? }
+        match unlocking {
+            .Ok(fd) => {
+                assert exclusive_at(fd)?
+                close_descriptor(fd)
+            }
+            .Err(error) => assert error == .InUse
+        }
         hang_up(pty)
     }
 }
@@ -81,9 +105,60 @@ test "a port that another program has locked is InUse and not disturbed" {
         let octets: [u8; 64] = [0; 64]
         assert System.read(other, mut octets)? == 14
         // The holder was not made exclusive by the attempt.
-        let third = open_descriptor(pty.path)?
-        close_descriptor(third)
+        assert !exclusive_at(other)?
         close_descriptor(other)
+        hang_up(pty)
+    }
+}
+
+test "a file that is no terminal is NotSerial also while another program has locked it" {
+    provide { System, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs } {
+        let directory = std.r#test.TempDir.with_prefix("serial")?
+        defer directory.close()?
+        let file = directory.join("file")?
+        std.sys.write_text(file, "not a port")?
+        let other = open_descriptor(file)?
+        defer close_descriptor(other)
+        let _ = System.flock(other, LOCK_EXCLUSIVE_NOW)?
+        assert open_error(file, LINE) == .Some(Error.NotSerial)
+    }
+}
+
+/// A program with CAP_SYS_ADMIN is not kept out by TIOCEXCL: it gets a descriptor all the same. `take` is given one
+/// that was opened before the port was taken, which is the same for the library.
+test "a port taken with TIOCEXCL alone is InUse and not disturbed, also for one who may open it" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let holder = open_descriptor(pty.path)?
+        defer close_descriptor(holder)
+        let ours = open_descriptor(pty.path)?
+        let _ = System.ioctl_number(holder, TIOCEXCL, 0)?
+        send_to(pty, std.bytes.of_str("for the other\n"))?
+        let before = termios_at(pty)?
+        let taken = try {
+            let port = take(ours, LINE)?
+            port.close()
+        }
+        assert taken == .Err(Error.InUse)
+        assert termios_at(pty)? == before
+        let octets: [u8; 64] = [0; 64]
+        assert System.read(holder, mut octets)? == 14
+        assert exclusive_at(holder)?
+        hang_up(pty)
+    }
+}
+
+test "a port closed here is no longer taken and can be opened again" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let holder = open_descriptor(pty.path)?
+        defer close_descriptor(holder)
+        let port = open(pty.path, LINE)?
+        let while_open = try { exclusive_at(holder)? }
+        port.close()
+        assert while_open == .Ok(true)
+        assert !exclusive_at(holder)?
+        assert open_error(pty.path, LINE) == .None
         hang_up(pty)
     }
 }

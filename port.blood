@@ -27,6 +27,8 @@ priv const TCFLSH: u64 = 0x540b
 priv const TCIFLUSH: u64 = 0
 priv const TIOCEXCL: u64 = 0x540c
 priv const TIOCNXCL: u64 = 0x540d
+/// Reads whether TIOCEXCL is set, into an `int`.
+priv const TIOCGEXCL: u64 = 0x80045440
 
 priv const LOCK_EXCLUSIVE_NOW: i32 = 6
 
@@ -42,6 +44,9 @@ priv const ENODEV: i32 = 19
 priv const EISDIR: i32 = 21
 priv const EINVAL: i32 = 22
 priv const ENOTTY: i32 = 25
+
+/// How long `write` waits for the port to report room before it tries all the same.
+priv const WRITE_SLICE_NS: u64 = 10_000_000
 
 priv const PORT: std.sys.Token = std.sys.Token { raw: 1 }
 
@@ -71,13 +76,14 @@ priv fn code_of(error: std.sys.IoError) -> i32 { match error.kind { .Other { cod
 /// Opens the port at `path` (such as `/dev/ttyUSB0`) for this program alone and sets it. What arrived before is
 /// thrown away. Never waits for a modem, and never makes the port the controlling terminal of the program.
 pub fn open(path: str, settings: Settings) -> Port needs { System, std.sys.Poll } fails { Error } {
-    let fd = open_descriptor(path)?
+    take(open_descriptor(path)?, settings)?
+}
+
+/// Makes the open descriptor `fd` a port, or closes it.
+priv fn take(fd: i32, settings: Settings) -> Port needs { System, std.sys.Poll } fails { Error } {
     errdefer close_descriptor(fd)
-    // Locked before anything is changed: a port that another program holds is not disturbed.
-    try {
-        let _ = System.flock(fd, LOCK_EXCLUSIVE_NOW)?
-        let _ = System.ioctl_number(fd, TIOCEXCL, 0)?
-    } catch { std.os.Errno { code } => fail error_of(code) }
+    // Claimed before anything is changed: a port that another program holds is not disturbed.
+    claim(fd)?
     // The kernel keeps a pseudo-terminal exclusive after its close, so a failed open has to take that back.
     errdefer release_exclusive(fd)
     try {
@@ -88,6 +94,21 @@ pub fn open(path: str, settings: Settings) -> Port needs { System, std.sys.Poll 
     errdefer close_poller(mut readable)
     let writable = poller_for(fd, .Writable)?
     Port { fd, settings, readable: move readable, writable: move writable }
+}
+
+/// Takes the terminal behind `fd` for this program alone; fails without changing anything when it is none or is held.
+priv fn claim(fd: i32) needs { System } fails { Error } {
+    try {
+        // Asked first: a file that is no terminal is not locked.
+        let line: [u8; 44] = [0; 44]
+        let _ = System.ioctl_octets(fd, TCGETS2, mut line)?
+        let _ = System.flock(fd, LOCK_EXCLUSIVE_NOW)?
+        // TIOCEXCL keeps no one with CAP_SYS_ADMIN out, and not every program that uses it locks too.
+        let exclusive: [u8; 4] = [0; 4]
+        let _ = System.ioctl_octets(fd, TIOCGEXCL, mut exclusive)?
+        if u32_at(exclusive, 0) != 0 { fail Error.InUse }
+        let _ = System.ioctl_number(fd, TIOCEXCL, 0)?
+    } catch { std.os.Errno { code } => fail error_of(code), error => fail error }
 }
 
 /// Opens `path` without waiting for a modem and without taking it as controlling terminal.
@@ -129,8 +150,6 @@ priv fn apply(fd: i32, settings: Settings) needs { System } fails { Error, std.o
     if settings.baud == 0 { fail Error.Refused { setting: .Speed } }
     let wanted = termios_of(settings)
     let taken: [u8; 44] = [0; 44]
-    // Asked first, so that a file that is no port is not called a refused setting.
-    let _ = System.ioctl_octets(fd, TCGETS2, mut taken)?
     let _ = System.ioctl_octets(fd, TCSETS2, mut wanted)?
     let _ = System.ioctl_octets(fd, TCGETS2, mut taken)?
     if refused_setting(settings, taken) is .Some(setting) { fail Error.Refused { setting } }
@@ -194,6 +213,8 @@ pub fn Port.write(mut port: Port, octets: [u8], timeout_ns: u64) needs { System,
     let written: u64 = 0
     let deadline = deadline_after(timeout_ns)
     while written < octets.len {
+        // Read before the write: after the deadline the port is tried once more.
+        let expired = std.perf.now_ns() >= deadline
         let count = try { System.write(port.fd, octets[written..octets.len])? } catch {
             std.os.Errno { code } => {
                 if code != EAGAIN && code != EINTR { fail error_in_use(code) }
@@ -203,8 +224,12 @@ pub fn Port.write(mut port: Port, octets: [u8], timeout_ns: u64) needs { System,
         if count > 0 {
             written += count.to_u64()
             deadline = deadline_after(timeout_ns)
-        } else if !wait_until(mut port.writable, deadline)? {
+        } else if expired {
             fail Error.WriteTimeout { written }
+        } else {
+            // Linux reports a terminal writable only when fewer than 256 octets wait, long after it has room again.
+            let slice = deadline_after(WRITE_SLICE_NS)
+            let _ = wait_until(mut port.writable, if slice < deadline { slice } else { deadline })?
         }
     }
 }
