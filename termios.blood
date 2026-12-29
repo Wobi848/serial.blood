@@ -117,6 +117,7 @@ priv fn refused_setting(wanted: Settings, octets: [u8]) -> Option<Setting> requi
     let marking = u32_at(octets, AT_IFLAG) & (PARMRK | INPCK)
     let marks_taken = match wanted.line_errors { .Zero => marking & PARMRK == 0, .Marked => marking == PARMRK | INPCK }
     if !marks_taken { return .Some(Setting.LineErrors) }
-    if flags & HUPCL != hang_up_flag(wanted) { return .Some(Setting.HangUpOnClose) }
+    // Only asked for is it judged: without it a driver that keeps HUPCL changes nothing that was wanted.
+    if wanted.hang_up_on_close && flags & HUPCL == 0 { return .Some(Setting.HangUpOnClose) }
     .None
 }

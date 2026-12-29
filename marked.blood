@@ -4,7 +4,9 @@ namespace serial
 /// A character that the line did not bring as it should.
 @derive(Copy, Eq, Show)
 pub struct BadOctet {
-    /// Where it stood: before the octet of this index in the good octets, or behind the last one.
+    /// Where it stood: before the octet of this index in the buffer `good` given to `MarkDecoder.decode`, counted with
+    /// what stood in it before, or behind the last one. Emptying `good` while keeping the errors makes their places
+    /// wrong.
     pub at: u64
     /// The character as it was received, which may be wrong in any bit. 0 stands for a break too: the kernel marks
     /// both alike.
@@ -24,7 +26,7 @@ priv enum Seen {
 }
 
 /// Remembers a sequence that one read cut off. One decoder belongs to one port.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct MarkDecoder {
     priv seen: Seen
 }

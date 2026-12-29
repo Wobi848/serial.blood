@@ -177,7 +177,7 @@ test "flags that say nothing about the settings are not refused" {
     for wanted in shapes(9600) {
         let octets = termios_of(wanted)
         set_word(mut octets, IFLAG, if wanted.flow == FlowControl.XonXoff { C_IXON | C_IXOFF | C_IXANY } else { C_IXANY })
-        set_word(mut octets, CFLAG, control_flags(wanted) & (C_CSIZE | C_CSTOPB | C_PARENB | C_PARODD | C_CMSPAR | C_CRTSCTS))
+        set_word(mut octets, CFLAG, (control_flags(wanted) & (C_CSIZE | C_CSTOPB | C_PARENB | C_PARODD | C_CMSPAR | C_CRTSCTS)) | C_HUPCL)
         assert refused_setting(wanted, octets) == .None
     }
 }
@@ -214,7 +214,7 @@ test "line errors and hanging up that the driver did not take are refused" {
         for taken in with_close_and_errors(Settings { baud: 9600 }) {
             let expected: Option<Setting> = if wanted.line_errors != taken.line_errors {
                 .Some(Setting.LineErrors)
-            } else if wanted.hang_up_on_close != taken.hang_up_on_close {
+            } else if wanted.hang_up_on_close && !taken.hang_up_on_close {
                 .Some(Setting.HangUpOnClose)
             } else {
                 .None

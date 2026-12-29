@@ -5,7 +5,7 @@ priv const NANOS_PER_SECOND: u64 = 1_000_000_000
 
 /// The bits of a character that carry data. With fewer than eight only the low bits of an octet go over the line.
 @derive(Copy, Eq, Show)
-pub enum DataBits { Seven, Eight, Five, Six }
+pub enum DataBits { Five, Six, Seven, Eight }
 
 /// The bit after the data bits. Whether a port can do `Mark` and `Space` depends on its driver and adapter.
 @derive(Copy, Eq, Show)
@@ -75,6 +75,7 @@ pub struct Settings {
     pub line_errors: LineErrors = .Zero
     /// The driver lowers DTR and RTS when the port is closed, also when the program ends without `close`. It stays
     /// set on the port until the port is set anew. What happens on the wires depends on the driver and the adapter.
+    /// With `false` a driver that keeps the lowering on all the same is not reported.
     pub hang_up_on_close: bool = false
 }
 
