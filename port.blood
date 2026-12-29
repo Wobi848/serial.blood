@@ -254,8 +254,8 @@ pub fn Port.discard_input(mut port: Port) needs { System } fails { Error } {
 }
 
 /// Throws away what was written and the driver has not sent, for a program that has to `close` at once. What the
-/// adapter already holds may still go out. Not every driver can do this, and it does not say so: Linux `cdc_acm`
-/// does, the USB serial drivers such as `ch341` keep their octets, and `close` then waits all the same.
+/// adapter already holds may still go out. Not every driver can do this, and it does not say so: tried on adapters,
+/// Linux `cdc_acm` does, `ch341` keeps its octets and `close` then waits all the same.
 pub fn Port.discard_output(mut port: Port) needs { System } fails { Error } {
     try { let _ = System.ioctl_number(port.fd, TCFLSH, TCOFLUSH)? } catch { std.os.Errno { code } => fail error_in_use(code) }
 }

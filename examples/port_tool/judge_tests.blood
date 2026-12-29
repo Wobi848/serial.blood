@@ -45,9 +45,12 @@ test "close with output waiting may take a second more than the octets" {
     assert !closes_in_time(5_000_000_001, 4_000_000_000)
 }
 
-test "close after discard_output takes less than a second" {
-    assert closes_at_once(999_999_999)
-    assert !closes_at_once(1_000_000_000)
+test "close after discard_output says what the driver does and fails only when close takes too long" {
+    assert after_discard(0, 4_000_000_000) == .Some("thrown away")
+    assert after_discard(999_999_999, 4_000_000_000) == .Some("thrown away")
+    assert after_discard(1_000_000_000, 4_000_000_000) == .Some("this driver does not throw output away")
+    assert after_discard(5_000_000_000, 4_000_000_000) == .Some("this driver does not throw output away")
+    assert after_discard(5_000_000_001, 4_000_000_000) == .None
 }
 
 test "octets with a wrong parity are counted by what became of them" {

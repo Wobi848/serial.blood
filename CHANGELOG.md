@@ -7,7 +7,7 @@ not on arm64, other adapters or a long line.
 
 - Open a serial port for one owner, set speed (any number), data bits, parity and stop bits, change and close it.
 - Read and write with a time limit, `drain`, `discard_input`, `discard_output`.
-- `close` waits until the output is sent; `discard_output` does not work with USB serial drivers such as `ch341`.
+- `close` waits until the output is sent; `discard_output` shortens that with `cdc_acm`, not with `ch341`.
 - The settings are read back; one the driver did not take is `Error.Refused`.
 - Errors as values (`serial.Error`).
 - List the ports of the computer, with the names of USB adapters and their `/dev/serial/by-id` path.

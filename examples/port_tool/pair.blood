@@ -218,8 +218,15 @@ priv fn closed_waiting(first: str, second: str, discard: bool) -> Finding
     blame(first, move discarded)?
     // What the adapter held already, or what the driver would not drop, must not reach the next step.
     blame(second, try clear(mut b))?
-    let passed = if discard { closes_at_once(taken_ns) } else { closes_in_time(taken_ns, computed_ns) }
-    let verdict = if passed { "" } else if discard { ": close still waited, the output was not thrown away" } else { ": close hangs" }
+    let outcome: Option<str> = if discard {
+        after_discard(taken_ns, computed_ns)
+    } else if closes_in_time(taken_ns, computed_ns) {
+        .Some("")
+    } else {
+        .None
+    }
+    let passed = outcome.is_some()
+    let verdict = match outcome { .Some(said) => if said == "" { "" } else { ": $said" }, .None => ": close hangs" }
     Finding {
         passed,
         numbers: "${octets.len()} octets written, close took ${milliseconds(taken_ns)} (computed for the octets ${milliseconds(computed_ns)})$verdict",

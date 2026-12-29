@@ -58,11 +58,11 @@ On x86-64, two RS-485 adapters joined to each other, in both directions with `po
 - Both passed all 255 of 255 octets with a wrong parity on unchanged and unmarked.
 - `close` waits for the output on both: 4.1 s for 4000 octets at 9600 baud.
 - `drain` came back about 70 ms before the computed time at 9600: the adapter still held the last octets.
+- `discard_output`, then `close`, with 4000 octets at 9600 baud: 39 ms on the CH343, 4099 ms on the CH340, where
+  nothing is thrown away. In the Linux 6.12 modules `cdc_acm` has the function for it and `usbserial` (under `ch341`,
+  FTDI, CP210x) has none, so FTDI and CP210x are expected to behave like `ch341`; they were not tried.
 
 ## Not shown yet
 
-- `discard_output` on an adapter. On a pseudo-terminal only the request shows, not that anything is dropped. In the
-  Linux 6.12 modules `cdc_acm` has the function for it and `usbserial` (under `ch341`, FTDI, CP210x) has none, so on
-  those `close` is expected to wait all the same.
 - arm64, other adapters and drivers such as FTDI and CP210x, speeds above 115200, a long line.
 - Real root against `TIOCEXCL`: it does not keep root out, which was not tried on an adapter.

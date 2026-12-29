@@ -106,8 +106,8 @@ fn advice(error: serial.Error) -> str {
 ## Limits
 
 - Every wait has your limit, except `drain` and `close`, which wait as long as the octets take on the line
-  (`close` at most the kernel's own time, usually 30 s). `discard_output` before `close` drops them on `cdc_acm`;
-  USB serial drivers such as `ch341` cannot.
+  (`close` at most the kernel's own time, usually 30 s). `discard_output` before `close` drops them on `cdc_acm`,
+  not on `ch341` (39 ms and 4.1 s for 4000 octets at 9600 baud).
 - `drain` can return before the adapter has sent the last octets (70 ms at 9600 baud): allow for that before
   you switch the direction of the line or measure a silence.
 - The limit of `write` is for standing still: it starts again whenever the port takes something.

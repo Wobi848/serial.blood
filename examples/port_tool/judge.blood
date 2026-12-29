@@ -107,5 +107,9 @@ pub fn closes_in_time(taken_ns: u64, computed_ns: u64) -> bool {
     taken_ns <= std.u64.saturating_add(computed_ns, 1_000_000_000)
 }
 
-/// Whether `close` after `discard_output` took less than a second: it did not wait for the line.
-pub fn closes_at_once(taken_ns: u64) -> bool { taken_ns < 1_000_000_000 }
+/// What the driver did when `close` came after `discard_output`: in less than a second it did not wait for the line.
+/// Waiting all the same is the driver's way and no failure; none when `close` took longer than `closes_in_time`.
+pub fn after_discard(taken_ns: u64, computed_ns: u64) -> Option<str> {
+    if !closes_in_time(taken_ns, computed_ns) { return .None }
+    .Some(if taken_ns < 1_000_000_000 { "thrown away" } else { "this driver does not throw output away" })
+}
