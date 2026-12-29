@@ -76,8 +76,9 @@ pub fn Port.set_rts(mut port: Port, on: bool) needs { System } fails { Error } {
 /// nothing.
 ///
 /// Linux raises DTR and RTS when a port is opened: the driver does it before a program can say anything, so it cannot
-/// be prevented, and boards such as Arduino restart by it. This library turns HUPCL off when it sets a port, so `close`
-/// does not lower the two lines on purpose: they stay as set, unless the driver or adapter does otherwise.
+/// be prevented, and boards such as Arduino restart by it. Unless `Settings.hang_up_on_close` asks for it, this library
+/// turns HUPCL off when it sets a port, so `close` does not lower the two lines on purpose: they stay as set, unless
+/// the driver or adapter does otherwise.
 pub fn Port.set_dtr(mut port: Port, on: bool) needs { System } fails { Error } {
     set_line(port.fd, .Dtr, on)?
 }

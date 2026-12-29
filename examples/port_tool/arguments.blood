@@ -1,7 +1,7 @@
 /// The arguments of the program.
 namespace port_tool
 
-priv const USAGE: str = "usage: port_tool list | port_tool listen PORT BAUD [FORMAT] | port_tool loop PORT BAUD [FORMAT] | port_tool pair PORT_A PORT_B  (FORMAT: 7 or 8, N, E or O, 1 or 2; default 8N1)"
+priv const USAGE: str = "usage: port_tool list | port_tool listen PORT BAUD [FORMAT] | port_tool loop PORT BAUD [FORMAT] | port_tool pair PORT_A PORT_B  (FORMAT: 5 to 8, N, E, O, M or S, 1 or 2; default 8N1)"
 
 /// A port and how to set it.
 @derive(Eq, Show)
@@ -38,11 +38,19 @@ pub fn command_of(arguments: [str]) -> Option<Command> {
 pub fn settings_of(baud: str, format: str) -> Option<serial.Settings> {
     let number = std.num.parse_u64(baud) ?? 0
     if number == 0 || number > std.u32.MAX.to_u64() || format.len() != 3 { return .None }
-    let data_bits: serial.DataBits = match format.byte(0) { '7' => .Seven, '8' => .Eight, _ => return .None }
+    let data_bits: serial.DataBits = match format.byte(0) {
+        '5' => .Five,
+        '6' => .Six,
+        '7' => .Seven,
+        '8' => .Eight,
+        _ => return .None,
+    }
     let parity: serial.Parity = match format.byte(1) {
         'N' | 'n' => .None,
         'E' | 'e' => .Even,
         'O' | 'o' => .Odd,
+        'M' | 'm' => .Mark,
+        'S' | 's' => .Space,
         _ => return .None,
     }
     let stop_bits: serial.StopBits = match format.byte(2) { '1' => .One, '2' => .Two, _ => return .None }

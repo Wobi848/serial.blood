@@ -359,3 +359,28 @@ test "a change to no flow control lets a stopped line go on" {
         hang_up(pty)
     }
 }
+
+// A pseudo-terminal has no parity and no frames: it shows the doubled 0xFF, not the mark of an error.
+test "with marked errors a 0xFF arrives doubled and the decoder gives every octet back" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let port = open(pty.path, Settings { baud: 115200, line_errors: .Marked })?
+        defer port.close()
+        let octets = every_octet()
+        send_to(pty, octets)?
+        let raw = read_count(mut port, 257)?
+        let doubled = every_octet()
+        doubled.push(0xFF)
+        assert raw.view_of() == doubled.view_of()
+        let decoder = MarkDecoder.new()
+        let good = std.bytes.Bytes.new()
+        let errors: Vec<BadOctet> = []
+        decoder.decode(raw.view_of(), mut good, mut errors)
+        assert good.view_of() == octets.view_of()
+        assert errors.len() == 0
+        // What is written is not marked.
+        port.write(octets, SECOND)?
+        assert receive_from(pty, 256, QUIET_NS)?.view_of() == octets.view_of()
+        hang_up(pty)
+    }
+}

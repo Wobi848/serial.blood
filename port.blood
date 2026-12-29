@@ -260,7 +260,8 @@ pub fn Port.discard_output(mut port: Port) needs { System } fails { Error } {
     try { let _ = System.ioctl_number(port.fd, TCFLSH, TCOFLUSH)? } catch { std.os.Errno { code } => fail error_in_use(code) }
 }
 
-/// Closes the port and lets other programs have it. Its settings stay.
+/// Closes the port and lets other programs have it. Its settings stay; with `Settings.hang_up_on_close` the driver
+/// then lowers DTR and RTS.
 /// It waits until the driver has sent what is waiting, so that `write` and then `close` lose nothing. That takes as
 /// long as the octets take on the line, and the kernel gives up after a time of its own, usually 30 s, not one of the
 /// caller's. To close at once call `discard_output` first, which not every driver can do.

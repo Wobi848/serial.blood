@@ -73,5 +73,7 @@ test "every error has its sentence, and Denied names the group dialout" {
     }
     assert sentence(.Refused { setting: .Parity }, "/dev/x").contains("parity")
     assert sentence(.Refused { setting: .FlowControl }, "/dev/x") == "The driver of /dev/x does not take this flow control."
+    assert sentence(.Refused { setting: .LineErrors }, "/dev/x") == "The driver of /dev/x does not take this way of reporting line errors."
+    assert sentence(.Refused { setting: .HangUpOnClose }, "/dev/x") == "The driver of /dev/x does not take this hang-up on close."
     assert sentence(.Refused { setting: .Rs485 }, "/dev/x") == "The driver of /dev/x does not take this RS-485 mode."
 }

@@ -16,7 +16,7 @@ pub fn Pattern.name(pattern: Pattern) -> str {
 
 /// The octets of the pattern, cut to the data bits of the line.
 pub fn Pattern.octets(pattern: Pattern, data_bits: serial.DataBits) -> Vec<u8> {
-    let mask: u64 = match data_bits { .Seven => 0x7F, .Eight => 0xFF }
+    let mask: u64 = match data_bits { .Five => 0x1F, .Six => 0x3F, .Seven => 0x7F, .Eight => 0xFF }
     let octets: Vec<u8> = []
     for i in 0..PATTERN_LENGTH {
         let value: u64 = match pattern {

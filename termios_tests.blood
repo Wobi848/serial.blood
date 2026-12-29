@@ -2,7 +2,12 @@ namespace serial
 
 // The numbers here are those of asm-generic/termbits.h and termbits-common.h, written out a second time on purpose.
 
+priv const C_PARMRK: u32 = 0x8
 priv const C_INPCK: u32 = 0x10
+priv const C_CSIZE: u32 = 0x30
+priv const C_CS5: u32 = 0x0
+priv const C_CS6: u32 = 0x10
+priv const C_CMSPAR: u32 = 0x4000_0000
 priv const C_CS7: u32 = 0x20
 priv const C_CS8: u32 = 0x30
 priv const C_CSTOPB: u32 = 0x40
@@ -30,8 +35,8 @@ priv const OSPEED: u64 = 40
 /// Every combination of data bits, parity, stop bits and flow control.
 priv fn shapes(baud: u32) -> Vec<Settings> {
     let all: Vec<Settings> = []
-    for data_bits in [DataBits.Seven, DataBits.Eight] {
-        for parity in [Parity.None, Parity.Even, Parity.Odd] {
+    for data_bits in [DataBits.Five, DataBits.Six, DataBits.Seven, DataBits.Eight] {
+        for parity in [Parity.None, Parity.Even, Parity.Odd, Parity.Mark, Parity.Space] {
             for stop_bits in [StopBits.One, StopBits.Two] {
                 for flow in [FlowControl.None, FlowControl.RtsCts, FlowControl.XonXoff] {
                     all.push(Settings { baud, data_bits, parity, stop_bits, flow })
@@ -44,8 +49,14 @@ priv fn shapes(baud: u32) -> Vec<Settings> {
 
 /// The `c_cflag` that raw mode must have for `settings`.
 priv fn control_flags(settings: Settings) -> u32 {
-    let data = match settings.data_bits { .Seven => C_CS7, .Eight => C_CS8 }
-    let parity = match settings.parity { .None => 0, .Even => C_PARENB, .Odd => C_PARENB | C_PARODD }
+    let data = match settings.data_bits { .Five => C_CS5, .Six => C_CS6, .Seven => C_CS7, .Eight => C_CS8 }
+    let parity = match settings.parity {
+        .None => 0,
+        .Even => C_PARENB,
+        .Odd => C_PARENB | C_PARODD,
+        .Mark => C_PARENB | C_PARODD | C_CMSPAR,
+        .Space => C_PARENB | C_CMSPAR,
+    }
     let stop = match settings.stop_bits { .One => 0, .Two => C_CSTOPB }
     let flow = if settings.flow == FlowControl.RtsCts { C_CRTSCTS } else { 0 }
     C_BOTHER | C_CREAD | C_CLOCAL | data | parity | stop | flow
@@ -76,7 +87,7 @@ test "struct termios2 has 44 octets" {
 
 test "every combination sets its flags in their places and no other octet" {
     let all = shapes(0x0403_0201)
-    assert all.len() == 36
+    assert all.len() == 120
     for settings in all {
         let expected: [u8; 44] = [0; 44]
         let checked = if settings.parity == Parity.None { 0 } else { C_INPCK }
@@ -166,9 +177,56 @@ test "flags that say nothing about the settings are not refused" {
     for wanted in shapes(9600) {
         let octets = termios_of(wanted)
         set_word(mut octets, IFLAG, if wanted.flow == FlowControl.XonXoff { C_IXON | C_IXOFF | C_IXANY } else { C_IXANY })
-        set_word(mut octets, CFLAG, (control_flags(wanted) & (C_CS8 | C_CSTOPB | C_PARENB | C_PARODD | C_CRTSCTS)) | C_HUPCL)
+        set_word(mut octets, CFLAG, control_flags(wanted) & (C_CSIZE | C_CSTOPB | C_PARENB | C_PARODD | C_CMSPAR | C_CRTSCTS))
         assert refused_setting(wanted, octets) == .None
     }
+}
+
+/// `base` with each way of line errors, with and without hanging up.
+priv fn with_close_and_errors(base: Settings) -> Vec<Settings> {
+    let all: Vec<Settings> = []
+    for line_errors in [LineErrors.Zero, LineErrors.Marked] {
+        for hang_up_on_close in [false, true] {
+            all.push(Settings { baud: base.baud, parity: base.parity, flow: base.flow, line_errors, hang_up_on_close })
+        }
+    }
+    all
+}
+
+test "marked errors are PARMRK with INPCK, also without parity, and hanging up is HUPCL" {
+    for parity in [Parity.None, Parity.Even, Parity.Mark] {
+        for flow in [FlowControl.None, FlowControl.XonXoff] {
+            for settings in with_close_and_errors(Settings { baud: 9600, parity, flow }) {
+                let marked = settings.line_errors == LineErrors.Marked
+                let checked = if marked { C_PARMRK | C_INPCK } else if parity == Parity.None { 0 } else { C_INPCK }
+                let software = if flow == FlowControl.XonXoff { C_IXON | C_IXOFF } else { 0 }
+                let hang_up = if settings.hang_up_on_close { C_HUPCL } else { 0 }
+                let octets = termios_of(settings)
+                assert u32_at(octets, IFLAG) == checked | software
+                assert u32_at(octets, CFLAG) == control_flags(settings) | hang_up
+            }
+        }
+    }
+}
+
+test "line errors and hanging up that the driver did not take are refused" {
+    for wanted in with_close_and_errors(Settings { baud: 9600 }) {
+        for taken in with_close_and_errors(Settings { baud: 9600 }) {
+            let expected: Option<Setting> = if wanted.line_errors != taken.line_errors {
+                .Some(Setting.LineErrors)
+            } else if wanted.hang_up_on_close != taken.hang_up_on_close {
+                .Some(Setting.HangUpOnClose)
+            } else {
+                .None
+            }
+            assert refused_setting(wanted, termios_of(taken)) == expected
+        }
+    }
+    // PARMRK without the check would mark nothing.
+    let marked = Settings { baud: 9600, line_errors: .Marked }
+    let octets = termios_of(marked)
+    set_word(mut octets, IFLAG, C_PARMRK)
+    assert refused_setting(marked, octets) == .Some(Setting.LineErrors)
 }
 
 test "XonXoff is refused when the driver takes only one direction of it" {

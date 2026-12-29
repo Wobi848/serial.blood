@@ -1,0 +1,63 @@
+/// Takes apart what arrives with `LineErrors.Marked`.
+namespace serial
+
+/// A character that the line did not bring as it should.
+@derive(Copy, Eq, Show)
+pub struct BadOctet {
+    /// Where it stood: before the octet of this index in the good octets, or behind the last one.
+    pub at: u64
+    /// The character as it was received, which may be wrong in any bit. 0 stands for a break too: the kernel marks
+    /// both alike.
+    pub octet: u8
+}
+
+priv const FF: u8 = 0xFF
+
+/// Where the decoder is in a sequence.
+@derive(Copy, Eq, Show)
+priv enum Seen {
+    Nothing,
+    /// 0xFF.
+    Ff,
+    /// 0xFF 0x00.
+    FfZero,
+}
+
+/// Remembers a sequence that one read cut off. One decoder belongs to one port.
+@derive(Copy, Eq, Show)
+pub struct MarkDecoder {
+    priv seen: Seen
+}
+
+/// A decoder with no sequence open.
+pub fn MarkDecoder.new() -> MarkDecoder { MarkDecoder { seen: .Nothing } }
+
+/// Takes the octets of a `Port.read`, in the order they arrived, appends the good ones to `good` and the marked ones
+/// to `errors`. A sequence that `octets` ends within is finished by the next call. After `Port.discard_input` or a
+/// change of `line_errors` take a new decoder. The kernel writes no other sequences than those of
+/// `LineErrors.Marked`; a 0xFF before any other octet is kept, and that octet too.
+pub fn MarkDecoder.decode(mut decoder: MarkDecoder, octets: [u8], mut good: std.bytes.Bytes, mut errors: Vec<BadOctet>) {
+    for i in 0..octets.len {
+        let octet = octets[i]
+        decoder.seen = match decoder.seen {
+            .Nothing => if octet == FF {
+                .Ff
+            } else {
+                good.push_byte(octet)
+                .Nothing
+            },
+            .Ff => if octet == 0 {
+                .FfZero
+            } else {
+                // Twice 0xFF is one good one. Any other octet the kernel does not write here: nothing is lost.
+                good.push_byte(FF)
+                if octet != FF { good.push_byte(octet) }
+                .Nothing
+            },
+            .FfZero => {
+                errors.push(BadOctet { at: good.len(), octet })
+                .Nothing
+            },
+        }
+    }
+}

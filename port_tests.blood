@@ -207,11 +207,38 @@ test "flow control reaches the kernel and a change takes it away again" {
     }
 }
 
+// A pseudo-terminal keeps HUPCL and has no wires: this shows that the flag reaches the kernel, not that a line drops.
+test "marked errors and hanging up reach the kernel, and a change takes them away again" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let marked = Settings { baud: 38400, line_errors: .Marked, hang_up_on_close: true }
+        let port = open(pty.path, marked)?
+        defer port.close()
+        assert termios_at(pty)? == termios_of(marked)
+        port.change(LINE)?
+        assert termios_at(pty)? == termios_of(LINE)
+        port.change(marked)?
+        let taken = termios_at(pty)?
+        assert taken == termios_of(marked)
+        // PARMRK and INPCK; HUPCL.
+        assert u32_at(taken, AT_IFLAG) == 0x18
+        assert u32_at(taken, AT_CFLAG) & 0x400 == 0x400
+        assert port.settings() == marked
+        hang_up(pty)
+    }
+}
+
 test "a setting the driver drops is Refused and the port stays free" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?
         assert open_error(pty.path, Settings { baud: 9600, parity: .Even }) == .Some(Error.Refused { setting: .Parity })
         assert open_error(pty.path, Settings { baud: 9600, data_bits: .Seven }) == .Some(Error.Refused { setting: .DataBits })
+        for data_bits in [DataBits.Five, DataBits.Six] {
+            assert open_error(pty.path, Settings { baud: 9600, data_bits }) == .Some(Error.Refused { setting: .DataBits })
+        }
+        for parity in [Parity.Mark, Parity.Space] {
+            assert open_error(pty.path, Settings { baud: 9600, parity }) == .Some(Error.Refused { setting: .Parity })
+        }
         assert open_error(pty.path, Settings { baud: 0 }) == .Some(Error.Refused { setting: .Speed })
         assert open_error(pty.path, LINE) == .None
         hang_up(pty)

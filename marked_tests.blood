@@ -1,0 +1,55 @@
+namespace serial
+
+/// What the decoder makes of `pieces`, one call each.
+priv fn decoded(pieces: [Vec<u8>]) -> (Vec<u8>, Vec<BadOctet>) {
+    let decoder = MarkDecoder.new()
+    let good = std.bytes.Bytes.new()
+    let errors: Vec<BadOctet> = []
+    for piece in pieces { decoder.decode(piece.view_of(), mut good, mut errors) }
+    (std.bytes.Bytes.into_vec(move good), errors)
+}
+
+test "octets without a mark pass as they are" {
+    let octets: Vec<u8> = []
+    for value in 0..255 { octets.push(value.to_u8()) }
+    let (good, errors) = decoded([octets.clone()])
+    assert good == octets
+    assert errors.len() == 0
+}
+
+test "0xFF 0xFF is one good 0xFF, 0xFF 0x00 X an error with its place" {
+    let (good, errors) = decoded([[1, 0xFF, 0xFF, 0xFF, 0x00, 0x41, 2, 0xFF, 0x00, 0x00, 0xFF, 0x00, 0xFF]])
+    assert good == [1, 0xFF, 2]
+    assert errors == [BadOctet { at: 2, octet: 0x41 }, BadOctet { at: 3, octet: 0 }, BadOctet { at: 3, octet: 0xFF }]
+}
+
+test "a sequence cut at any place gives the same" {
+    let octets: Vec<u8> = [0xFF, 0x00, 0x07, 0x10, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00, 0xFF, 0xFF, 0xFF]
+    let whole = decoded([octets.clone()])
+    assert whole.0 == [0x10, 0xFF, 0x00, 0xFF]
+    assert whole.1 == [BadOctet { at: 0, octet: 7 }, BadOctet { at: 2, octet: 0 }, BadOctet { at: 3, octet: 0xFF }]
+    let length = octets.len()
+    for first in 0..=length {
+        for second in first..=length {
+            assert decoded([octets.slice(0, first), octets.slice(first, second), octets.slice(second, length)]) == whole
+        }
+    }
+    let single: Vec<Vec<u8>> = []
+    for i in 0..length { single.push(octets.slice(i, i + 1)) }
+    assert decoded(single.view_of()) == whole
+}
+
+test "the place counts what the buffer already holds" {
+    let decoder = MarkDecoder.new()
+    let good = std.bytes.Bytes.new()
+    good.push_str("ab")
+    let errors: Vec<BadOctet> = []
+    decoder.decode([0x63, 0xFF, 0x00, 0x64], mut good, mut errors)
+    assert errors == [BadOctet { at: 3, octet: 0x64 }]
+}
+
+test "a 0xFF before another octet, which the kernel does not write, is kept with it" {
+    let (good, errors) = decoded([[0xFF], [0x41, 0x42]])
+    assert good == [0xFF, 0x41, 0x42]
+    assert errors.len() == 0
+}

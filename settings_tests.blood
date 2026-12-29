@@ -7,6 +7,20 @@ test "a character of 8N1 has 10 bits, of 8E1 11, of 8N2 11 and of 7E1 10" {
     assert Settings { baud: 9600, data_bits: .Seven, parity: .Even }.bits_per_character() == 10
 }
 
+test "every data, parity and stop bit counts, and a start bit" {
+    let data: [(DataBits, u64); 4] = [(.Five, 5), (.Six, 6), (.Seven, 7), (.Eight, 8)]
+    let parity: [(Parity, u64); 5] = [(.None, 0), (.Even, 1), (.Odd, 1), (.Mark, 1), (.Space, 1)]
+    let stop: [(StopBits, u64); 2] = [(.One, 1), (.Two, 2)]
+    for (data_bits, data_count) in data {
+        for (kind, parity_count) in parity {
+            for (stop_bits, stop_count) in stop {
+                let settings = Settings { baud: 9600, data_bits, parity: kind, stop_bits }
+                assert settings.bits_per_character() == 1 + data_count + parity_count + stop_count
+            }
+        }
+    }
+}
+
 test "durations are rounded up" {
     let settings = Settings { baud: 9600 }
     assert settings.bit_time_ns(40) == 4_166_667

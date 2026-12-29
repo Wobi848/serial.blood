@@ -3,15 +3,41 @@ namespace serial
 
 priv const NANOS_PER_SECOND: u64 = 1_000_000_000
 
-/// The bits of a character that carry data.
+/// The bits of a character that carry data. With fewer than eight only the low bits of an octet go over the line.
 @derive(Copy, Eq, Show)
-pub enum DataBits { Seven, Eight }
+pub enum DataBits { Seven, Eight, Five, Six }
 
+/// The bit after the data bits. Whether a port can do `Mark` and `Space` depends on its driver and adapter.
 @derive(Copy, Eq, Show)
-pub enum Parity { None, Even, Odd }
+pub enum Parity {
+    /// There is no such bit.
+    None
+    /// It makes the number of ones even.
+    Even
+    /// It makes the number of ones odd.
+    Odd
+    /// It is always 1.
+    Mark
+    /// It is always 0.
+    Space
+}
 
+/// With five data bits many UARTs make 1.5 stop bits of `Two`.
 @derive(Copy, Eq, Show)
 pub enum StopBits { One, Two }
+
+/// What arrives for a character that the line did not bring as it should. In either case the error is only seen where
+/// the adapter and its driver see it: a CH343 and a CH340 reported no wrong parity at all. So no 0 and no mark does
+/// not mean that there was no error; only the checksum of a protocol finds it.
+@derive(Copy, Eq, Show)
+pub enum LineErrors {
+    /// With parity, a character with a wrong one may arrive as 0, which cannot be told from a 0 that was sent.
+    Zero
+    /// The kernel marks, also without parity: 0xFF 0x00 X for a character X with a wrong parity or frame,
+    /// 0xFF 0x00 0x00 for a break, and 0xFF 0xFF for a good 0xFF. `MarkDecoder` takes this apart. What had arrived
+    /// before a `Port.change` of this setting keeps its old form: `Port.discard_input` throws it away.
+    Marked
+}
 
 /// How one end tells the other to stop sending for a while. With either kind the other end can stop the line:
 ///
@@ -30,11 +56,14 @@ pub enum FlowControl {
     /// The octets 0x13 (stop) and 0x11 (go on) within the data. They are taken out of what arrives, so this is for text
     /// and not for binary protocols such as Modbus RTU or MS/TP; one of them in what is written reaches the other end
     /// unchanged and may stop or start it. Whether the port sends 0x13 itself when the program reads too slowly depends
-    /// on the driver. `Port.change` to `.None` lets a line that 0x13 stopped go on.
+    /// on the driver. `Port.change` to `.None` lets a line that 0x13 stopped go on where the kernel itself stops the
+    /// output, as shown on a pseudo-terminal; with an adapter that does it in its chip it depends on the driver. If
+    /// this port had sent 0x13 itself, the other end may stay stopped: not tried.
     XonXoff
 }
 
-/// The settings of a line; both ends must have the same. `Settings { baud: 38400 }` is 8N1.
+/// The settings of a line; speed, shape of a character and flow control must be the same at both ends.
+/// `Settings { baud: 38400 }` is 8N1.
 @derive(Copy, Eq, Show)
 pub struct Settings {
     /// Bits per second, any number the adapter can make.
@@ -43,12 +72,17 @@ pub struct Settings {
     pub parity: Parity = .None
     pub stop_bits: StopBits = .One
     pub flow: FlowControl = .None
+    pub line_errors: LineErrors = .Zero
+    /// The driver lowers DTR and RTS when the port is closed, also when the program ends without `close`. It stays
+    /// set on the port until the port is set anew. What happens on the wires depends on the driver and the adapter.
+    pub hang_up_on_close: bool = false
 }
 
-/// The bits of one character on the line, with its start bit: 10 for 8N1, 11 for 8E1.
+/// The bits of one character on the line, with its start bit: 10 for 8N1, 11 for 8E1. `Two` stop bits count as 2,
+/// also with five data bits, where many UARTs send only 1.5: times computed from this are then a little long.
 pub fn Settings.bits_per_character(settings: Settings) -> u64 {
-    let data: u64 = match settings.data_bits { .Seven => 7, .Eight => 8 }
-    let parity: u64 = match settings.parity { .None => 0, .Even | .Odd => 1 }
+    let data: u64 = match settings.data_bits { .Five => 5, .Six => 6, .Seven => 7, .Eight => 8 }
+    let parity: u64 = match settings.parity { .None => 0, .Even | .Odd | .Mark | .Space => 1 }
     let stop: u64 = match settings.stop_bits { .One => 1, .Two => 2 }
     1 + data + parity + stop
 }

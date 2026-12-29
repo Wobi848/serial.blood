@@ -10,8 +10,11 @@ priv const AT_VSTOP: u64 = 26
 priv const AT_ISPEED: u64 = 36
 priv const AT_OSPEED: u64 = 40
 
-/// Parity is checked on input. A character with a wrong one may arrive as 0 or, where the adapter or its driver does
-/// not see the error, unchanged.
+/// A character with a wrong parity or frame, and a break, are marked with 0xFF 0x00 in front, and a good 0xFF comes
+/// twice.
+priv const PARMRK: u32 = 0x8
+/// Parity is checked on input. A character with a wrong one may arrive as 0 or marked or, where the adapter or its
+/// driver does not see the error, unchanged.
 priv const INPCK: u32 = 0x10
 /// What is written stops at a STOP character from the other end and goes on at a START character.
 priv const IXON: u32 = 0x400
@@ -22,28 +25,52 @@ priv const STOP: u8 = 0x13
 
 /// The speed is the number in `ispeed` and `ospeed`, not a code for one of the usual speeds.
 priv const BOTHER: u32 = 0x1000
+/// The bits that hold the number of data bits.
+priv const CSIZE: u32 = 0x30
+priv const CS5: u32 = 0
+priv const CS6: u32 = 0x10
 priv const CS7: u32 = 0x20
 priv const CS8: u32 = 0x30
 priv const CSTOPB: u32 = 0x40
 priv const CREAD: u32 = 0x80
 priv const PARENB: u32 = 0x100
 priv const PARODD: u32 = 0x200
+/// The modem control lines are lowered when the port is closed.
+priv const HUPCL: u32 = 0x400
 /// The control lines of a modem are ignored.
 priv const CLOCAL: u32 = 0x800
+/// The parity bit does not depend on the data: 1 with PARODD (mark), 0 without it (space).
+priv const CMSPAR: u32 = 0x4000_0000
 /// Flow control by the wires RTS and CTS.
 priv const CRTSCTS: u32 = 0x8000_0000
 
 /// A clock divider rarely meets a speed exactly; a UART tolerates about this much.
 priv const SPEED_TOLERANCE_PERCENT: u64 = 2
 
-priv fn data_flag(settings: Settings) -> u32 { match settings.data_bits { .Seven => CS7, .Eight => CS8 } }
+priv fn data_flag(settings: Settings) -> u32 {
+    match settings.data_bits { .Five => CS5, .Six => CS6, .Seven => CS7, .Eight => CS8 }
+}
 priv fn parity_flags(settings: Settings) -> u32 {
-    match settings.parity { .None => 0, .Even => PARENB, .Odd => PARENB | PARODD }
+    match settings.parity {
+        .None => 0,
+        .Even => PARENB,
+        .Odd => PARENB | PARODD,
+        .Mark => PARENB | PARODD | CMSPAR,
+        .Space => PARENB | CMSPAR,
+    }
 }
 priv fn stop_flag(settings: Settings) -> u32 { match settings.stop_bits { .One => 0, .Two => CSTOPB } }
 priv fn rts_cts_flag(settings: Settings) -> u32 { match settings.flow { .RtsCts => CRTSCTS, .None | .XonXoff => 0 } }
 priv fn xon_xoff_flags(settings: Settings) -> u32 {
     match settings.flow { .XonXoff => IXON | IXOFF, .None | .RtsCts => 0 }
+}
+
+priv fn hang_up_flag(settings: Settings) -> u32 { if settings.hang_up_on_close { HUPCL } else { 0 } }
+priv fn input_check_flags(settings: Settings) -> u32 {
+    match settings.line_errors {
+        .Zero => if settings.parity == Parity.None { 0 } else { INPCK },
+        .Marked => PARMRK | INPCK,
+    }
 }
 
 priv fn u32_at(octets: [u8], at: u64) -> u32 requires at + 4 <= octets.len {
@@ -57,13 +84,13 @@ priv fn put_u32(mut octets: [u8], at: u64, value: u32) requires at + 4 <= octets
     octets[at + 3] = ((value >> 24) & 0xff).to_u8()
 }
 
-/// Raw mode with `settings`: every flag not named here is off, so the kernel changes no octet.
+/// Raw mode with `settings`: every flag not named here is off, so the kernel changes no octet of what is written, and
+/// none of what arrives except as `settings` ask: `XonXoff` takes out 0x11 and 0x13, and `Marked` adds its marks.
 priv fn termios_of(settings: Settings) -> [u8; 44] {
     let octets: [u8; 44] = [0; 44]
-    let checked = if settings.parity == Parity.None { 0 } else { INPCK }
-    put_u32(mut octets, AT_IFLAG, checked | xon_xoff_flags(settings))
+    put_u32(mut octets, AT_IFLAG, input_check_flags(settings) | xon_xoff_flags(settings))
     let shape = data_flag(settings) | parity_flags(settings) | stop_flag(settings)
-    put_u32(mut octets, AT_CFLAG, BOTHER | CREAD | CLOCAL | shape | rts_cts_flag(settings))
+    put_u32(mut octets, AT_CFLAG, BOTHER | CREAD | CLOCAL | shape | rts_cts_flag(settings) | hang_up_flag(settings))
     if settings.flow == FlowControl.XonXoff {
         octets[AT_VSTART] = START
         octets[AT_VSTOP] = STOP
@@ -81,10 +108,15 @@ priv fn refused_setting(wanted: Settings, octets: [u8]) -> Option<Setting> requi
     let off = if speed > baud { speed - baud } else { baud - speed }
     if off * 100 > baud * SPEED_TOLERANCE_PERCENT { return .Some(Setting.Speed) }
     let flags = u32_at(octets, AT_CFLAG)
-    if flags & CS8 != data_flag(wanted) { return .Some(Setting.DataBits) }
-    if flags & (PARENB | PARODD) != parity_flags(wanted) { return .Some(Setting.Parity) }
+    if flags & CSIZE != data_flag(wanted) { return .Some(Setting.DataBits) }
+    if flags & (PARENB | PARODD | CMSPAR) != parity_flags(wanted) { return .Some(Setting.Parity) }
     if flags & CSTOPB != stop_flag(wanted) { return .Some(Setting.StopBits) }
     let software = u32_at(octets, AT_IFLAG) & (IXON | IXOFF)
     if flags & CRTSCTS != rts_cts_flag(wanted) || software != xon_xoff_flags(wanted) { return .Some(Setting.FlowControl) }
+    // Without marks INPCK is not judged: it says nothing about the settings then.
+    let marking = u32_at(octets, AT_IFLAG) & (PARMRK | INPCK)
+    let marks_taken = match wanted.line_errors { .Zero => marking & PARMRK == 0, .Marked => marking == PARMRK | INPCK }
+    if !marks_taken { return .Some(Setting.LineErrors) }
+    if flags & HUPCL != hang_up_flag(wanted) { return .Some(Setting.HangUpOnClose) }
     .None
 }

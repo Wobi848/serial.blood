@@ -8,11 +8,19 @@ test "formats name data bits, parity and stop bits" {
     assert settings_of("9600", "7E1") == .Some(serial.Settings { baud: 9600, data_bits: .Seven, parity: .Even })
 }
 
+test "formats name five and six data bits and mark and space parity" {
+    assert settings_of("9600", "5N2") == .Some(serial.Settings { baud: 9600, data_bits: .Five, stop_bits: .Two })
+    assert settings_of("9600", "6M1") == .Some(serial.Settings { baud: 9600, data_bits: .Six, parity: .Mark })
+    assert settings_of("9600", "8s1") == .Some(serial.Settings { baud: 9600, parity: .Space })
+    assert settings_of("9600", "7m1") == .Some(serial.Settings { baud: 9600, data_bits: .Seven, parity: .Mark })
+    assert settings_of("9600", "8S2") == .Some(serial.Settings { baud: 9600, parity: .Space, stop_bits: .Two })
+}
+
 test "a wrong speed or format gives no settings" {
     for baud in ["0", "", "-1", "fast", "4294967296"] {
         assert settings_of(baud, "8N1") == .None
     }
-    for format in ["", "8N", "8N11", "9N1", "6N1", "8X1", "8N0", "8N3"] {
+    for format in ["", "8N", "8N11", "9N1", "4N1", "8X1", "8N0", "8N3"] {
         assert settings_of("9600", format) == .None
     }
 }

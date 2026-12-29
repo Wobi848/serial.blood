@@ -19,8 +19,8 @@ pub fn pair_lines() -> Vec<serial.Settings> {
 
 /// The settings as `9600 8N1`.
 pub fn shape(settings: serial.Settings) -> str {
-    let data = match settings.data_bits { .Seven => "7", .Eight => "8" }
-    let parity = match settings.parity { .None => "N", .Even => "E", .Odd => "O" }
+    let data = match settings.data_bits { .Five => "5", .Six => "6", .Seven => "7", .Eight => "8" }
+    let parity = match settings.parity { .None => "N", .Even => "E", .Odd => "O", .Mark => "M", .Space => "S" }
     let stop = match settings.stop_bits { .One => "1", .Two => "2" }
     "${settings.baud} $data$parity$stop"
 }

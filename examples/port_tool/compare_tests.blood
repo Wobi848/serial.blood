@@ -21,3 +21,11 @@ test "a line with seven data bits gets no eighth bit" {
         for octet in pattern.octets(.Seven) { assert octet < 0x80 }
     }
 }
+
+test "the patterns are cut to five and six data bits" {
+    for pattern in PATTERNS {
+        for octet in pattern.octets(.Five) { assert octet < 0x20 }
+        for octet in pattern.octets(.Six) { assert octet < 0x40 }
+    }
+    assert Pattern.Ones.octets(.Five)[0] == 0x1F && Pattern.Ones.octets(.Six)[0] == 0x3F
+}
