@@ -1,0 +1,57 @@
+# Checks the library with the Blood compiler the repository is pinned to. The tests make their own
+# pseudo-terminals and need no serial port.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The compiler version and the checksum of its archive. Both stand here and nowhere else;
+  # change them together when the repository moves to another Blood version (and then
+  # change `toolchain` in workspace.blood).
+  BLOOD_VERSION: "0.0.26"
+  BLOOD_SHA256: "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Blood
+        run: |
+          set -euo pipefail
+          archive="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          download="$RUNNER_TEMP/blood-download"
+          mkdir -p "$download" "$RUNNER_TEMP/blood"
+          curl --fail --silent --show-error --location \
+            --output "$download/$archive" \
+            "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${archive}"
+          # the checksum is checked before anything is unpacked
+          echo "${BLOOD_SHA256}  $download/$archive" | sha256sum --check -
+          tar xzf "$download/$archive" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+
+      - name: Version
+        run: blood --version
+
+      - name: Check
+        run: blood check
+
+      - name: Lint
+        run: blood lint
+
+      - name: Test
+        run: blood test
