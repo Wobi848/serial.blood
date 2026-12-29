@@ -1,0 +1,213 @@
+/// The serial ports of this computer, as Linux describes them under /sys.
+namespace serial
+
+/// The folders looked at for the USB adapter: the port's device and those above it.
+priv const ADAPTER_DEPTH: u64 = 4
+/// The longest name of an adapter, in characters.
+priv const NAME_CHARS: u64 = 128
+
+/// One serial port.
+@derive(Eq, Show)
+pub struct PortInfo {
+    /// The device file to open, such as `/dev/ttyUSB0`.
+    pub path: str
+    /// The port belongs to a USB adapter.
+    pub usb: bool
+    pub manufacturer: Option<str>
+    pub product: Option<str>
+    pub serial_number: Option<str>
+    /// The path under `/dev/serial/by-id`, which stays the same when the adapter is plugged in again.
+    pub by_id: Option<str>
+}
+
+/// The serial ports of this computer: USB adapters first, then by path, with numbers in order.
+/// Pseudo-terminals, consoles and `ttyS*` entries without hardware are not listed. No port is opened.
+///
+/// A computer without `/sys/class/tty` has no ports: the list is empty. It fails only when that folder is
+/// there and cannot be listed, with `Error.Denied` or `Error.System` (`code` is 0 if the system gave none).
+/// Whatever else cannot be read leaves the names of that port `None`.
+pub fn list() -> Vec<PortInfo> needs { std.sys.Fs } fails { Error } {
+    list_under("")?
+}
+
+/// `list` in the folder tree at `root`; the paths it gives are those below `root`.
+priv fn list_under(root: str) -> Vec<PortInfo> needs { std.sys.Fs } fails { Error } {
+    let class = "$root/sys/class/tty"
+    let entries = std.sys.Fs.list(class) catch {
+        std.sys.IoError { kind, .. } => {
+            match kind {
+                .NotFound => Vec.new(),
+                .Denied | .NotPermitted => fail .Denied,
+                .NotDir => fail .System { code: 20 },
+                .Other { code } => fail .System { code },
+                _ => fail .System { code: 0 },
+            }
+        },
+    }
+    let stable = stable_paths(root)
+    let ports: Vec<PortInfo> = []
+    for entry in entries {
+        let folder = "$class/${entry.name}"
+        if is_there("$folder/device") && !is_placeholder(entry.name, folder) {
+            ports.push(port_info(entry.name, folder, stable))
+        }
+    }
+    ports.sort_by { a, b => compare_ports(a, b) }
+    ports
+}
+
+/// Whether something is at `path`; what cannot be looked at counts as not there.
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+/// The kernel makes `ttyS*` entries for ports the computer does not have; their `type` is 0.
+priv fn is_placeholder(name: str, folder: str) -> bool needs { std.sys.Fs } {
+    if !name.starts_with("ttyS") {
+        return false
+    }
+    let kind = std.sys.Fs.read_text("$folder/type") ?? ""
+    kind.trim() == "0"
+}
+
+priv fn port_info(name: str, folder: str, stable: Map<str, str>) -> PortInfo needs { std.sys.Fs } {
+    let adapter = adapter_folder("$folder/device")
+    let by_id = stable.lookup(name)
+    let path = "/dev/$name"
+    match adapter {
+        .Some(dir) => PortInfo {
+            path,
+            usb: true,
+            manufacturer: adapter_name("$dir/manufacturer"),
+            product: adapter_name("$dir/product"),
+            serial_number: adapter_name("$dir/serial"),
+            by_id,
+        },
+        .None => PortInfo {
+            path,
+            usb: false,
+            manufacturer: .None,
+            product: .None,
+            serial_number: .None,
+            by_id,
+        },
+    }
+}
+
+/// The folder of the USB device a port belongs to, at or above its `device`. It is the first one with
+/// `product` or `idVendor`: a device without a product name must not get the one of the hub above it.
+priv fn adapter_folder(device: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = std.sys.Fs.resolve(device) ?? ""
+    for _level in 0..ADAPTER_DEPTH {
+        if dir.is_empty() {
+            break
+        }
+        if is_there("$dir/product") || is_there("$dir/idVendor") {
+            return .Some(dir)
+        }
+        dir = std.path.parent(dir) ?? ""
+    }
+    .None
+}
+
+/// A name the adapter tells about itself. It is foreign input: no control characters, a bounded length.
+priv fn adapter_name(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? ""
+    let name = ""
+    let taken: u64 = 0
+    for c in text.trim().chars() {
+        if taken == NAME_CHARS {
+            break
+        }
+        if !is_control(c) {
+            std.text.push_char(mut name, c)
+            taken += 1
+        }
+    }
+    if name.is_empty() {
+        return .None
+    }
+    .Some(name)
+}
+
+priv fn is_control(c: u32) -> bool {
+    c < 0x20 || (c >= 0x7F && c < 0xA0)
+}
+
+/// The path under `/dev/serial/by-id` of each port that has one, by the port's name.
+priv fn stable_paths(root: str) -> Map<str, str> needs { std.sys.Fs } {
+    let found: Map<str, str> = Map.new()
+    let entries = std.sys.Fs.list("$root/dev/serial/by-id") ?? Vec.new()
+    for entry in entries {
+        let target = std.sys.Fs.resolve("$root/dev/serial/by-id/${entry.name}") ?? ""
+        let name = std.path.file_name(target) ?? ""
+        if !name.is_empty() && !found.contains(name) {
+            found.insert(name, "/dev/serial/by-id/${entry.name}")
+        }
+    }
+    found
+}
+
+priv fn compare_ports(a: PortInfo, b: PortInfo) -> std.Ordering {
+    if a.usb != b.usb {
+        return if a.usb { .Less } else { .Greater }
+    }
+    compare_natural(a.path, b.path)
+}
+
+/// Compares byte by byte, but a run of digits as the number it is.
+priv fn compare_natural(a: str, b: str) -> std.Ordering {
+    loop (i: u64 = 0, j: u64 = 0) {
+        if i == a.len() || j == b.len() {
+            return (a.len() - i).cmp(b.len() - j)
+        }
+        let x = a.byte(i)
+        let y = b.byte(j)
+        if is_digit(x) && is_digit(y) {
+            let end_a = digits_end(a, i)
+            let end_b = digits_end(b, j)
+            let order = compare_numbers(a, i, end_a, b, j, end_b)
+            if order != .Equal {
+                return order
+            }
+            continue(end_a, end_b)
+        }
+        if x != y {
+            return x.cmp(y)
+        }
+        continue(i + 1, j + 1)
+    }
+}
+
+priv fn is_digit(byte: u8) -> bool {
+    byte >= '0' && byte <= '9'
+}
+
+priv fn digits_end(text: str, from: u64) -> u64 {
+    let end = from
+    while end < text.len() && is_digit(text.byte(end)) {
+        end += 1
+    }
+    end
+}
+
+/// Compares the digits `a[i..end_a]` and `b[j..end_b]` as numbers of any size.
+priv fn compare_numbers(a: str, i: u64, end_a: u64, b: str, j: u64, end_b: u64) -> std.Ordering {
+    let p = i
+    while p < end_a && a.byte(p) == '0' {
+        p += 1
+    }
+    let q = j
+    while q < end_b && b.byte(q) == '0' {
+        q += 1
+    }
+    if end_a - p != end_b - q {
+        return (end_a - p).cmp(end_b - q)
+    }
+    for k in 0..(end_a - p) {
+        if a.byte(p + k) != b.byte(q + k) {
+            return a.byte(p + k).cmp(b.byte(q + k))
+        }
+    }
+    .Equal
+}
