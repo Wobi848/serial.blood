@@ -3,6 +3,9 @@ namespace serial
 
 priv const TIOCSPTLCK: u64 = 0x40045431
 priv const TIOCGPTN: u64 = 0x80045430
+/// Packet mode: a read of the master then starts with an octet that says what happened on the port side.
+priv const TIOCPKT: u64 = 0x5420
+priv const TIOCPKT_FLUSHWRITE: u8 = 2
 
 priv const MILLISECOND: u64 = 1_000_000
 priv const SECOND: u64 = 1_000_000_000
@@ -21,6 +24,11 @@ priv fn make_pty() -> Pty needs { System } fails { Error, std.os.Errno } {
     let _ = System.ioctl_octets(master, TIOCGPTN, mut number)?
     let index = u32_at(number, 0)
     Pty { master, path: "/dev/pts/$index" }
+}
+
+priv fn packet_mode(pty: Pty) needs { System } fails { std.os.Errno } {
+    let on: [u8; 4] = [1, 0, 0, 0]
+    let _ = System.ioctl_octets(pty.master, TIOCPKT, mut on)?
 }
 
 /// Hangs up the line, as unplugging an adapter does.

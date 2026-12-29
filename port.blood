@@ -25,6 +25,7 @@ priv const TCSETS2: u64 = 0x402c542b
 priv const TCSBRK: u64 = 0x5409
 priv const TCFLSH: u64 = 0x540b
 priv const TCIFLUSH: u64 = 0
+priv const TCOFLUSH: u64 = 1
 priv const TIOCEXCL: u64 = 0x540c
 priv const TIOCNXCL: u64 = 0x540d
 /// Reads whether TIOCEXCL is set, into an `int`.
@@ -235,7 +236,9 @@ pub fn Port.write(mut port: Port, octets: [u8], timeout_ns: u64) needs { System,
 }
 
 /// Waits until the driver has sent everything. An adapter may still hold the last octets for a moment.
-/// The only call without a time limit: it takes as long as the octets take on the line.
+/// It has no time limit: it takes as long as the octets take on the line. It can return before the last of them have
+/// left the adapter (about 70 ms early at 9600 baud with a CH343 or CH340): a protocol that switches the direction
+/// of the line or measures a silence has to add time of its own.
 pub fn Port.drain(mut port: Port) needs { System } fails { Error } {
     loop {
         try {
@@ -250,7 +253,17 @@ pub fn Port.discard_input(mut port: Port) needs { System } fails { Error } {
     try { let _ = System.ioctl_number(port.fd, TCFLSH, TCIFLUSH)? } catch { std.os.Errno { code } => fail error_in_use(code) }
 }
 
+/// Throws away what was written and the driver has not sent, for a program that has to `close` at once. What the
+/// adapter already holds may still go out. Not every driver can do this, and it does not say so: Linux `cdc_acm`
+/// does, the USB serial drivers such as `ch341` keep their octets, and `close` then waits all the same.
+pub fn Port.discard_output(mut port: Port) needs { System } fails { Error } {
+    try { let _ = System.ioctl_number(port.fd, TCFLSH, TCOFLUSH)? } catch { std.os.Errno { code } => fail error_in_use(code) }
+}
+
 /// Closes the port and lets other programs have it. Its settings stay.
+/// It waits until the driver has sent what is waiting, so that `write` and then `close` lose nothing. That takes as
+/// long as the octets take on the line, and the kernel gives up after a time of its own, usually 30 s, not one of the
+/// caller's. To close at once call `discard_output` first, which not every driver can do.
 pub fn Port.close(move port: Port) needs { System, std.sys.Poll } {
     let Port { fd, readable, writable, .. } = move port
     close_poller(mut readable)

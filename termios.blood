@@ -8,7 +8,8 @@ priv const AT_VMIN: u64 = 23
 priv const AT_ISPEED: u64 = 36
 priv const AT_OSPEED: u64 = 40
 
-/// Parity is checked on input; a character with a wrong one arrives as 0.
+/// Parity is checked on input. A character with a wrong one may arrive as 0 or, where the adapter or its driver does
+/// not see the error, unchanged.
 priv const INPCK: u32 = 0x10
 
 /// The speed is the number in `ispeed` and `ospeed`, not a code for one of the usual speeds.

@@ -2,13 +2,12 @@
 
 Serial ports for [Blood](https://github.com/anomalyco/blood): open, set, read, write, close and list them.
 
-Blood's standard library can open a device file and wait on it, but it cannot set the speed of a serial port.
-This library does, in Blood alone: it calls no `stty` or other program and contains no C code. The speed is a
-number, so 76800 or 250000 baud work if the adapter can make them.
+Blood's standard library cannot set the speed of a serial port. This library does, in Blood alone: no `stty`,
+no other program, no C code. The speed is a number, so 76800 or 250000 baud work if the adapter can make them.
 
-**State: pre-alpha, Linux only.** It is tested on pseudo-terminals only, **not yet on a serial adapter**. A
-pseudo-terminal has no speed and drops parity, so real speeds, parity and unplugging have not been shown.
-Built with Blood 0.0.26. Written for x86-64 and arm64; the tests have been run on x86-64.
+**State: pre-alpha, Linux only, built with Blood 0.0.26.** Tested on x86-64 with a WCH CH343 (`cdc_acm`) and a
+WCH CH340 (`ch341`) RS-485 adapter joined to each other, up to 115200 baud. Not tested: arm64, other adapters
+and drivers (FTDI, CP210x), faster speeds, a long line. Details: [docs/concept.md](docs/concept.md).
 
 ## Add it to a package
 
@@ -106,15 +105,16 @@ fn advice(error: serial.Error) -> str {
 
 ## Limits
 
-- Every wait has your limit, except `drain`, which takes as long as the octets take on the line.
+- Every wait has your limit, except `drain` and `close`, which wait as long as the octets take on the line
+  (`close` at most the kernel's own time, usually 30 s). `discard_output` before `close` drops them on `cdc_acm`;
+  USB serial drivers such as `ch341` cannot.
+- `drain` can return before the adapter has sent the last octets (70 ms at 9600 baud): allow for that before
+  you switch the direction of the line or measure a silence.
 - The limit of `write` is for standing still: it starts again whenever the port takes something.
 - Opening throws away what had arrived before, and never makes the port the controlling terminal.
 - Raw mode, no software or hardware flow control, no control of RTS or DTR, no RS-485 mode.
-- With parity on, a character with a wrong one arrives as 0; the protocol's checksum has to find it.
-- `Settings.duration_ns` and `Settings.bit_time_ns` say how long octets or bit times take, for protocols that
-  live by silences (Modbus RTU, MS/TP). The library itself knows no protocol.
-
-Later: the RS-485 mode of the kernel, control lines, hardware flow control, macOS and Windows, see
-[docs/concept.md](docs/concept.md).
+- A character with a wrong parity may arrive as 0 or unchanged: only your protocol's checksum finds it.
+- `Settings.duration_ns` and `Settings.bit_time_ns` give the time octets or bit times take, for protocols
+  that live by silences (Modbus RTU, MS/TP). The library itself knows no protocol.
 
 To work on it: `blood check && blood lint && blood test`; no test opens a real port. MIT, see [LICENSE](LICENSE).

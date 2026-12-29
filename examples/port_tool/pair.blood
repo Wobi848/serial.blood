@@ -107,11 +107,10 @@ priv fn wrong_parity(first: str, second: str) -> Finding needs { serial.System, 
     let even = serial.Settings { baud: 38400, parity: .Even }
     let odd = serial.Settings { baud: 38400, parity: .Odd }
     let _ = mismatched(first, second, even, odd, sent.view_of(), mut received)?
-    let zeros = zeros_in(received.view_of())
-    let others = received.len() - zeros
+    let found = fates(sent.view_of(), received.view_of())
     Finding {
-        passed: others == 0,
-        numbers: "${sent.len()} sent, ${received.len()} received: $zeros as 0, $others not as 0",
+        passed: found.passed(),
+        numbers: "${sent.len()} sent, ${received.len()} received: ${found.text()}",
     }
 }
 
@@ -195,10 +194,13 @@ priv fn drained(first: str, second: str) -> Finding needs { serial.System, std.s
     }
 }
 
-/// How long `close` takes while output is still waiting.
-priv fn closed_waiting(first: str, second: str) -> Finding needs { serial.System, std.sys.Poll } fails { Fault } {
+/// How long `close` takes while output is still waiting, as it is or after `discard_output`.
+priv fn closed_waiting(first: str, second: str, discard: bool) -> Finding
+    needs { serial.System, std.sys.Poll } fails { Fault }
+{
     let settings = serial.Settings { baud: 9600 }
     let octets = mixed_octets(4_000)
+    let computed_ns = settings.duration_ns(octets.len())
     // The listener stays open and takes what still comes, also after the close.
     let b = open_at(second, settings)?
     defer b.close()
@@ -209,14 +211,18 @@ priv fn closed_waiting(first: str, second: str) -> Finding needs { serial.System
         a.write(octets.view_of(), MARGIN_NS)?
     }
     let start = std.perf.now_ns()
+    let discarded: Result<(), serial.Error> = if discard { try a.discard_output() } else { .Ok(()) }
     a.close()
     let taken_ns = std.perf.now_ns() - start
     blame(first, move written)?
+    blame(first, move discarded)?
+    // What the adapter held already, or what the driver would not drop, must not reach the next step.
     blame(second, try clear(mut b))?
-    let verdict = if closes_in_time(taken_ns) { "" } else { ": close hangs" }
+    let passed = if discard { closes_at_once(taken_ns) } else { closes_in_time(taken_ns, computed_ns) }
+    let verdict = if passed { "" } else if discard { ": close still waited, the output was not thrown away" } else { ": close hangs" }
     Finding {
-        passed: closes_in_time(taken_ns),
-        numbers: "${octets.len()} octets written, close took ${milliseconds(taken_ns)}$verdict",
+        passed,
+        numbers: "${octets.len()} octets written, close took ${milliseconds(taken_ns)} (computed for the octets ${milliseconds(computed_ns)})$verdict",
     }
 }
 
@@ -268,7 +274,8 @@ priv fn pair(first: str, second: str) -> u64
     failed += report("different speeds, 9600 to 19200", try { different_speeds(first, second)? })?
     failed += report("long write at 38400", try { long_write(first, second)? })?
     failed += report("drain at 9600", try { drained(first, second)? })?
-    failed += report("close at 9600", try { closed_waiting(first, second)? })?
+    failed += report("close at 9600", try { closed_waiting(first, second, false)? })?
+    failed += report("close after discard_output at 9600", try { closed_waiting(first, second, true)? })?
     failed += report("open again", try { opened_again(first, second)? })?
     say(if failed == 0 { "all steps ok" } else { "FAILED steps: $failed" })?
     failed

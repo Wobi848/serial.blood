@@ -42,12 +42,49 @@ pub fn nonzero_octets() -> Vec<u8> {
     octets
 }
 
-pub fn zeros_in(octets: [u8]) -> u64 {
-    let zeros: u64 = 0
-    for i in 0..octets.len {
-        if octets[i] == 0 { zeros += 1 }
+/// What became of octets that were sent with a parity the other end does not expect.
+@derive(Copy, Eq, Show)
+pub struct Fates {
+    /// Arrived as 0: the error was seen.
+    pub zeroed: u64 = 0
+    /// Arrived as sent: the error was not seen.
+    pub unchanged: u64 = 0
+    pub missing: u64 = 0
+    /// Arrived, and neither 0 nor anything sent.
+    pub other: u64 = 0
+}
+
+/// Sorts what came of `sent`, in which no value is 0 or comes twice; `received` is in the same order.
+pub fn fates(sent: [u8], received: [u8]) -> Fates {
+    let found = Fates {}
+    // The first octet of `sent` that nothing received stands for yet.
+    let next: u64 = 0
+    for i in 0..received.len {
+        if received[i] == 0 {
+            found.zeroed += 1
+            next += 1
+            continue
+        }
+        let at = next
+        while at < sent.len && sent[at] != received[i] { at += 1 }
+        if at < sent.len {
+            found.unchanged += 1
+            next = at + 1
+        } else {
+            found.other += 1
+            next += 1
+        }
     }
-    zeros
+    found.missing = std.u64.saturating_sub(sent.len, found.zeroed + found.unchanged + found.other)
+    found
+}
+
+/// What adapters and drivers do with such an octet is theirs; only one that nobody sent is a failure.
+pub fn Fates.passed(found: Fates) -> bool { found.other == 0 }
+
+pub fn Fates.text(found: Fates) -> str {
+    let other = if found.other == 0 { "" } else { ", ${found.other} neither sent nor 0" }
+    "${found.zeroed} reported as 0, ${found.unchanged} passed on unchanged, ${found.missing} missing$other"
 }
 
 /// Whether `sent`, which is not empty, stands in `received` in one piece.
@@ -65,5 +102,10 @@ pub fn near(taken_ns: u64, computed_ns: u64) -> bool {
     taken_ns >= computed_ns / 5 * 4 && taken_ns <= std.u64.saturating_add(computed_ns, 500_000_000)
 }
 
-/// Whether `close` came back soon enough: more than a second is a program that hangs.
-pub fn closes_in_time(taken_ns: u64) -> bool { taken_ns <= 1_000_000_000 }
+/// Whether `close` with output waiting was done not much later than the octets take: at most a second more.
+pub fn closes_in_time(taken_ns: u64, computed_ns: u64) -> bool {
+    taken_ns <= std.u64.saturating_add(computed_ns, 1_000_000_000)
+}
+
+/// Whether `close` after `discard_output` took less than a second: it did not wait for the line.
+pub fn closes_at_once(taken_ns: u64) -> bool { taken_ns < 1_000_000_000 }

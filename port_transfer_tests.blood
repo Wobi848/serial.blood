@@ -100,6 +100,19 @@ test "write gives up when nobody reads, and says how much was taken" {
     }
 }
 
+test "discard_output asks the driver to throw away what it has not sent" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = make_pty()?
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        packet_mode(pty)?
+        port.discard_output()?
+        // A pseudo-terminal only reports the request: what was written is with the other end already.
+        assert receive_from(pty, 1, SECOND)?.view_of() == [TIOCPKT_FLUSHWRITE]
+        hang_up(pty)
+    }
+}
+
 /// Takes an open port out of `ports`, reads from it once and closes it.
 priv fn read_once(ports: std.sync.Channel<Port>) -> u64 needs { System, std.sys.Poll } fails { Error, std.sync.ChannelClosed } {
     let port = ports.recv()?
@@ -146,6 +159,7 @@ test "the other end closing gives Disconnected" {
         assert (try { port.write(std.bytes.of_str("x"), SECOND)? }) == .Err(Error.Disconnected)
         assert (try { port.change(LINE)? }) == .Err(Error.Disconnected)
         assert (try { port.discard_input()? }) == .Err(Error.Disconnected)
+        assert (try { port.discard_output()? }) == .Err(Error.Disconnected)
         assert (try { port.drain()? }) == .Err(Error.Disconnected)
     }
 }

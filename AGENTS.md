@@ -12,7 +12,8 @@ What it does, what was decided and what comes later: `docs/concept.md`.
 ## Rules
 - Everything in Blood: no C code, no outside program (`stty`, `socat`), also not in tests. A test makes its own
   pseudo-terminal through `/dev/ptmx`. Never open a real port in a test, never `/dev/ttyUSB*`, `/dev/ttyACM*` or `/dev/ttyS*`.
-- `ffi` lives only in this package. No call may hang; every wait has a limit (only `drain` has none).
+- `ffi` lives only in this package. No call may hang; every wait has a limit (only `drain` and `close`,
+  which wait for the line, have none of the caller's).
 - Errors are values (`serial.Error`), never ready-made texts. Every top-level item and field says `pub` or `priv`.
 - Every `rust` block of `README.md` stands word for word in `readme_tests.blood`; the README has at most 120 lines.
 - A new test has been seen failing before it passes. No file over 400 lines.

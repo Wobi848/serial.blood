@@ -15,8 +15,8 @@ test "only a slow line gets short patterns" {
 
 test "the octets of the parity and speed steps" {
     let nonzero = nonzero_octets()
-    assert nonzero.len() == 255 && zeros_in(nonzero.view_of()) == 0
-    assert zeros_in([0, 1, 0]) == 2
+    assert nonzero.len() == 255 && fates(nonzero.view_of(), nonzero.view_of()) == Fates { unchanged: 255 }
+    for i in 0..nonzero.len() { assert nonzero[i] != 0 }
     let mixed = mixed_octets(512)
     assert mixed.len() == 512
     let seen: Set<u8> = Set.new()
@@ -39,7 +39,29 @@ test "drain is near from 80 percent of the time to half a second more" {
     assert !near(0, 1_000_000_000)
 }
 
-test "close may take a second" {
-    assert closes_in_time(1_000_000_000)
-    assert !closes_in_time(1_000_000_001)
+test "close with output waiting may take a second more than the octets" {
+    assert closes_in_time(5_000_000_000, 4_000_000_000)
+    assert closes_in_time(0, 4_000_000_000)
+    assert !closes_in_time(5_000_000_001, 4_000_000_000)
+}
+
+test "close after discard_output takes less than a second" {
+    assert closes_at_once(999_999_999)
+    assert !closes_at_once(1_000_000_000)
+}
+
+test "octets with a wrong parity are counted by what became of them" {
+    assert fates([1, 2, 3], [0, 0, 0]) == Fates { zeroed: 3 }
+    assert fates([1, 2, 3], [1, 2, 3]) == Fates { unchanged: 3 }
+    assert fates([1, 2, 3], []) == Fates { missing: 3 }
+    assert fates([1, 2, 3, 4], [1, 0, 4]) == Fates { zeroed: 1, unchanged: 2, missing: 1 }
+    assert fates([1, 2, 3], [1, 9, 3]) == Fates { unchanged: 2, other: 1 }
+    assert fates([1, 2], [1, 2, 2]) == Fates { unchanged: 2, other: 1 }
+}
+
+test "only an octet nobody sent fails the parity step" {
+    assert Fates { zeroed: 1, unchanged: 1, missing: 1 }.passed()
+    assert !Fates { unchanged: 1, other: 1 }.passed()
+    assert Fates { zeroed: 2, unchanged: 3, missing: 1 }.text() == "2 reported as 0, 3 passed on unchanged, 1 missing"
+    assert Fates { other: 4 }.text() == "0 reported as 0, 0 passed on unchanged, 0 missing, 4 neither sent nor 0"
 }
