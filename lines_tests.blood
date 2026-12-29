@@ -21,6 +21,13 @@ test "the int of a line has its octets in little-endian order" {
     assert int_of(0x0403_0201) == [1, 2, 3, 4]
 }
 
+test "each line is set and released by its own request and bit" {
+    assert line_request(.Rts, true) == (0x5416, [0x04, 0, 0, 0])
+    assert line_request(.Rts, false) == (0x5417, [0x04, 0, 0, 0])
+    assert line_request(.Dtr, true) == (0x5416, [0x02, 0, 0, 0])
+    assert line_request(.Dtr, false) == (0x5417, [0x02, 0, 0, 0])
+}
+
 test "a driver without the function is Unsupported, a port that hung up is Disconnected" {
     // ENOTTY, EINVAL and EOPNOTSUPP.
     for code in [25i32, 22, 95] { assert line_error(code) == .Unsupported }

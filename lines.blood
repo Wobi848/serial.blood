@@ -47,6 +47,19 @@ priv fn int_of(bits: u32) -> [u8; 4] {
     octets
 }
 
+/// The lines that go out.
+@derive(Copy)
+priv enum Line {
+    Rts,
+    Dtr,
+}
+
+/// The request and the octets of its `int` that assert (`on`) or release `line`.
+priv fn line_request(line: Line, on: bool) -> (u64, [u8; 4]) {
+    let bit = match line { .Rts => TIOCM_RTS, .Dtr => TIOCM_DTR }
+    (if on { TIOCMBIS } else { TIOCMBIC }, int_of(bit))
+}
+
 /// The error of a call on the control lines of an open port. Linux answers ENOTTY or EINVAL when the driver has no
 /// function for it; a port that has hung up answers EIO, which stays `Disconnected`.
 priv fn line_error(code: i32) -> Error {
@@ -56,7 +69,7 @@ priv fn line_error(code: i32) -> Error {
 /// Asserts (`on`) or releases RTS, and leaves DTR as it is. An adapter without this pin may accept the call and do
 /// nothing. When a port is opened, see `set_dtr` for what happens to this line.
 pub fn Port.set_rts(mut port: Port, on: bool) needs { System } fails { Error } {
-    set_line(port.fd, TIOCM_RTS, on)?
+    set_line(port.fd, .Rts, on)?
 }
 
 /// Asserts (`on`) or releases DTR, and leaves RTS as it is. An adapter without this pin may accept the call and do
@@ -66,13 +79,13 @@ pub fn Port.set_rts(mut port: Port, on: bool) needs { System } fails { Error } {
 /// be prevented, and boards such as Arduino restart by it. This library turns HUPCL off when it sets a port, so `close`
 /// does not lower the two lines on purpose: they stay as set, unless the driver or adapter does otherwise.
 pub fn Port.set_dtr(mut port: Port, on: bool) needs { System } fails { Error } {
-    set_line(port.fd, TIOCM_DTR, on)?
+    set_line(port.fd, .Dtr, on)?
 }
 
-priv fn set_line(fd: i32, bit: u32, on: bool) needs { System } fails { Error } {
-    let bits = int_of(bit)
+priv fn set_line(fd: i32, line: Line, on: bool) needs { System } fails { Error } {
+    let (request, bits) = line_request(line, on)
     try {
-        let _ = System.ioctl_octets(fd, if on { TIOCMBIS } else { TIOCMBIC }, mut bits)?
+        let _ = System.ioctl_octets(fd, request, mut bits)?
     } catch { std.os.Errno { code } => fail line_error(code) }
 }
 
