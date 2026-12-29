@@ -13,3 +13,24 @@ test "durations are rounded up" {
     assert settings.duration_ns(1) == 1_041_667
     assert settings.duration_ns(0) == 0
 }
+
+test "a time that does not fit in a u64 is the largest u64" {
+    let slow = Settings { baud: 1 }
+    assert slow.bit_time_ns(18_446_744_073) == 18_446_744_073_000_000_000
+    assert slow.bit_time_ns(18_446_744_074) == std.u64.MAX
+    assert slow.bit_time_ns(std.u64.MAX) == std.u64.MAX
+    assert slow.duration_ns(std.u64.MAX) == std.u64.MAX
+    // The bits alone do not fit, also where a fast line would bring the time back into range.
+    let fast = Settings { baud: 4_294_967_295 }
+    assert fast.duration_ns(std.u64.MAX) == std.u64.MAX
+    assert fast.duration_ns(std.u64.MAX / 10 + 1) == std.u64.MAX
+}
+
+test "large numbers whose time fits stay exact and rounded up" {
+    // bits * 1_000_000_000 is far beyond a u64 here, the time is not.
+    assert Settings { baud: 1_000_000_000 }.bit_time_ns(std.u64.MAX) == std.u64.MAX
+    assert Settings { baud: 2_000_000_000 }.bit_time_ns(std.u64.MAX) == 9_223_372_036_854_775_808
+    assert Settings { baud: 9600 }.bit_time_ns(96_000_000_001) == 10_000_000_000_104_167
+    // The largest remainder the division can leave.
+    assert Settings { baud: 4_294_967_295 }.bit_time_ns(4_294_967_294) == 1_000_000_000
+}

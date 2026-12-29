@@ -32,12 +32,18 @@ pub fn Settings.bits_per_character(settings: Settings) -> u64 {
 }
 
 /// How long `bits` bit times take, in nanoseconds, rounded up. Protocols name their silences in bit times.
+/// A time that does not fit is `std.u64.MAX`.
 pub fn Settings.bit_time_ns(settings: Settings, bits: u64) -> u64 requires settings.baud > 0 {
     let baud = settings.baud.to_u64()
-    (bits * NANOS_PER_SECOND + baud - 1) / baud
+    // Whole seconds and the rest apart: `bits * NANOS_PER_SECOND` overflows long before the time does.
+    let whole = std.u64.saturating_mul(bits / baud, NANOS_PER_SECOND)
+    std.u64.saturating_add(whole, (bits % baud * NANOS_PER_SECOND + baud - 1) / baud)
 }
 
 /// How long `octets` octets take on the line without a gap, in nanoseconds, rounded up.
+/// `std.u64.MAX` when the number of bits or the time does not fit.
 pub fn Settings.duration_ns(settings: Settings, octets: u64) -> u64 requires settings.baud > 0 {
-    settings.bit_time_ns(octets * settings.bits_per_character())
+    let bits = settings.bits_per_character()
+    if octets > std.u64.MAX / bits { return std.u64.MAX }
+    settings.bit_time_ns(octets * bits)
 }

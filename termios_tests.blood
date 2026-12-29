@@ -1,0 +1,155 @@
+namespace serial
+
+// The numbers here are those of asm-generic/termbits.h and termbits-common.h, written out a second time on purpose.
+
+priv const C_INPCK: u32 = 0x10
+priv const C_CS7: u32 = 0x20
+priv const C_CS8: u32 = 0x30
+priv const C_CSTOPB: u32 = 0x40
+priv const C_CREAD: u32 = 0x80
+priv const C_PARENB: u32 = 0x100
+priv const C_PARODD: u32 = 0x200
+priv const C_HUPCL: u32 = 0x400
+priv const C_CLOCAL: u32 = 0x800
+priv const C_BOTHER: u32 = 0x1000
+
+// struct termios2: four flag words, c_line, c_cc[19], c_ispeed, c_ospeed.
+priv const IFLAG: u64 = 0
+priv const CFLAG: u64 = 8
+priv const CC: u64 = 17
+priv const C_VMIN: u64 = 6
+priv const ISPEED: u64 = 36
+priv const OSPEED: u64 = 40
+
+/// Every combination of data bits, parity and stop bits.
+priv fn shapes(baud: u32) -> Vec<Settings> {
+    let all: Vec<Settings> = []
+    for data_bits in [DataBits.Seven, DataBits.Eight] {
+        for parity in [Parity.None, Parity.Even, Parity.Odd] {
+            for stop_bits in [StopBits.One, StopBits.Two] {
+                all.push(Settings { baud, data_bits, parity, stop_bits })
+            }
+        }
+    }
+    all
+}
+
+/// The `c_cflag` that raw mode must have for `settings`.
+priv fn control_flags(settings: Settings) -> u32 {
+    let data = match settings.data_bits { .Seven => C_CS7, .Eight => C_CS8 }
+    let parity = match settings.parity { .None => 0, .Even => C_PARENB, .Odd => C_PARENB | C_PARODD }
+    let stop = match settings.stop_bits { .One => 0, .Two => C_CSTOPB }
+    C_BOTHER | C_CREAD | C_CLOCAL | data | parity | stop
+}
+
+/// A little-endian word, as on x86-64 and arm64.
+priv fn set_word(mut octets: [u8], at: u64, value: u32) requires at + 4 <= octets.len {
+    for index in 0..4 { octets[at + index] = ((value >> (8 * index.to_u32())) & 0xff).to_u8() }
+}
+
+/// What a driver reports that took `settings` but runs at `speed`.
+priv fn reported(settings: Settings, speed: u32) -> [u8; 44] {
+    let octets = termios_of(settings)
+    set_word(mut octets, ISPEED, speed)
+    set_word(mut octets, OSPEED, speed)
+    octets
+}
+
+priv fn refused_speed(wanted: u32, taken: u32) -> bool {
+    let settings = Settings { baud: wanted }
+    refused_setting(settings, reported(settings, taken)) == .Some(Setting.Speed)
+}
+
+test "struct termios2 has 44 octets" {
+    assert TERMIOS_LEN == 4 * 4 + 1 + 19 + 2 * 4
+    assert termios_of(Settings { baud: 9600 }).len() == 44
+}
+
+test "every combination sets its flags in their places and no other octet" {
+    let all = shapes(0x0403_0201)
+    assert all.len() == 12
+    for settings in all {
+        let expected: [u8; 44] = [0; 44]
+        set_word(mut expected, IFLAG, if settings.parity == Parity.None { 0 } else { C_INPCK })
+        set_word(mut expected, CFLAG, control_flags(settings))
+        expected[CC + C_VMIN] = 1
+        set_word(mut expected, ISPEED, 0x0403_0201)
+        set_word(mut expected, OSPEED, 0x0403_0201)
+        assert termios_of(settings) == expected
+    }
+}
+
+test "the speed stands in both fields, also the largest u32" {
+    for baud in [1u32, 76_800, 250_000, 4_294_967_295] {
+        let octets = termios_of(Settings { baud })
+        assert u32_at(octets, ISPEED) == baud
+        assert u32_at(octets, OSPEED) == baud
+    }
+}
+
+test "a speed up to 2 percent above or below is taken, one further off is refused" {
+    assert !refused_speed(9600, 9600)
+    assert !refused_speed(9600, 9601)
+    assert !refused_speed(9600, 9599)
+    assert !refused_speed(9600, 9792)
+    assert !refused_speed(9600, 9408)
+    assert refused_speed(9600, 9793)
+    assert refused_speed(9600, 9407)
+    assert refused_speed(9600, 0)
+    assert refused_speed(9600, 4_294_967_295)
+    assert !refused_speed(50, 51)
+    assert refused_speed(50, 52)
+    assert !refused_speed(1, 1)
+    assert refused_speed(1, 2)
+}
+
+test "the tolerance holds at the largest u32" {
+    assert !refused_speed(4_294_967_295, 4_294_967_295)
+    assert !refused_speed(4_294_967_295, 4_209_067_950)
+    assert refused_speed(4_294_967_295, 4_209_067_949)
+    assert refused_speed(4_294_967_295, 1)
+    // 2 percent above 4_210_752_250 is exactly the largest u32.
+    assert !refused_speed(4_210_752_250, 4_294_967_295)
+    assert refused_speed(4_210_752_249, 4_294_967_295)
+}
+
+test "the speed is judged by ospeed, the speed of sending" {
+    let settings = Settings { baud: 9600 }
+    let octets = termios_of(settings)
+    set_word(mut octets, ISPEED, 1)
+    assert refused_setting(settings, octets) == .None
+    set_word(mut octets, OSPEED, 1)
+    assert refused_setting(settings, octets) == .Some(Setting.Speed)
+}
+
+test "the first flag that differs names the setting: data bits, parity, stop bits" {
+    for wanted in shapes(9600) {
+        for taken in shapes(9600) {
+            let expected: Option<Setting> = if wanted.data_bits != taken.data_bits {
+                .Some(Setting.DataBits)
+            } else if wanted.parity != taken.parity {
+                .Some(Setting.Parity)
+            } else if wanted.stop_bits != taken.stop_bits {
+                .Some(Setting.StopBits)
+            } else {
+                .None
+            }
+            assert refused_setting(wanted, termios_of(taken)) == expected
+        }
+    }
+}
+
+test "a wrong speed is named before wrong flags" {
+    let wanted = Settings { baud: 9600 }
+    let taken = Settings { baud: 19200, data_bits: .Seven, parity: .Odd, stop_bits: .Two }
+    assert refused_setting(wanted, termios_of(taken)) == .Some(Setting.Speed)
+}
+
+test "flags that say nothing about the settings are not refused" {
+    for wanted in shapes(9600) {
+        let octets = termios_of(wanted)
+        set_word(mut octets, IFLAG, 0)
+        set_word(mut octets, CFLAG, (control_flags(wanted) & (C_CS8 | C_CSTOPB | C_PARENB | C_PARODD)) | C_HUPCL)
+        assert refused_setting(wanted, octets) == .None
+    }
+}
