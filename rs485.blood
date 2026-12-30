@@ -40,6 +40,8 @@ pub struct Rs485 {
 /// in its source, not tried), so the next program may find it on; other drivers may differ. The kernel's documentation
 /// says nothing about it, so turn it off before `close` where that matters. While it is on, the serial core does not
 /// pass `set_rts` and `set_dtr` on to the driver.
+///
+/// On Windows this and `rs485` give `Unsupported`.
 pub fn Port.set_rs485(mut port: Port, mode: Option<Rs485>) needs { System } fails { Error } {
     if std.os.target() is .Windows { windows_set_rs485(mut port, mode)? } else { linux_set_rs485(mut port, mode)? }
 }

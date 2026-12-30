@@ -12,6 +12,8 @@ namespace serial
 /// `drain` first, and allow the adapter time of its own.
 ///
 /// A driver may accept the call and do nothing, as a pseudo-terminal does; others report `Unsupported`.
+///
+/// On Windows the output is flushed before the break starts, as `drain` does. Not tried on adapters.
 pub fn Port.set_break(mut port: Port, on: bool) needs { System } fails { Error } {
     if std.os.target() is .Windows { windows_set_break(mut port, on)? } else { linux_set_break(mut port, on)? }
 }

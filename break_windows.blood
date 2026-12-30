@@ -1,6 +1,38 @@
-/// A break on Windows: not written yet.
+/// A break on Windows, by `SetCommBreak` and `ClearCommBreak`. Translated on Linux and tested there against a stand-in
+/// for the calls; not linked or run on Windows, nor tried on adapters.
 namespace serial
 
+/// Like `WinCalls`, for a break.
+priv service WinBreak {
+    fn flush(handle: u64) fails { std.os.Errno };
+    fn set_break(handle: u64) fails { std.os.Errno };
+    fn clear_break(handle: u64) fails { std.os.Errno };
+}
+
+priv layer WinBreak.Kernel: WinBreak needs { System } {
+    fn flush(handle: u64) fails { std.os.Errno } {
+        if System.flush_file_buffers(handle) == 0 { fail windows_failure() }
+    }
+    fn set_break(handle: u64) fails { std.os.Errno } {
+        if System.set_comm_break(handle) == 0 { fail windows_failure() }
+    }
+    fn clear_break(handle: u64) fails { std.os.Errno } {
+        if System.clear_comm_break(handle) == 0 { fail windows_failure() }
+    }
+}
+
+/// Before a break starts the output is flushed, as `drain` does, so that it waits as it does on Linux.
+priv fn set_break_with(mut port: Port, on: bool) needs { WinBreak } fails { Error } {
+    try {
+        if on {
+            WinBreak.flush(port.handle)?
+            WinBreak.set_break(port.handle)?
+        } else {
+            WinBreak.clear_break(port.handle)?
+        }
+    } catch { std.os.Errno { code } => fail control_error(code.to_u32()) }
+}
+
 priv fn windows_set_break(mut port: Port, on: bool) needs { System } fails { Error } {
-    fail .Unsupported
+    provide { WinBreak.Kernel } { set_break_with(mut port, on)? }
 }

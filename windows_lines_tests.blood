@@ -1,0 +1,149 @@
+namespace serial
+
+// A stand-in for the calls of Windows. None of this shows what Windows or a driver does.
+
+/// What the stand-in answers, and what it was asked. An `error` of 0 means that the calls succeed.
+priv struct FakeControl {
+    priv error: i32 = 0
+    priv modem: u32 = 0
+    /// The calls in their order, one hexadecimal digit each: the function of `escape`, and see below.
+    priv log: std.sync.Atomic<u64>
+}
+
+priv const DID_FLUSH: u64 = 0xA
+priv const DID_SET_BREAK: u64 = 0xB
+priv const DID_CLEAR_BREAK: u64 = 0xC
+
+priv fn fake_control() -> FakeControl { FakeControl { log: std.sync.Atomic.new(0) } }
+
+priv fn note(log: std.sync.Atomic<u64>, what: u64) { log.store(log.load(.SeqCst) * 16 + what, .SeqCst) }
+
+priv layer Lines(state: view FakeControl): WinLines {
+    fn escape(handle: u64, function: u32) fails { std.os.Errno } {
+        note(state.log, function.to_u64())
+        answer(state.error)?
+    }
+    fn modem_status(handle: u64) -> u32 fails { std.os.Errno } {
+        answer(state.error)?
+        state.modem
+    }
+}
+
+priv layer Queues(state: view FakeControl): WinQueues {
+    fn comm_status(handle: u64) -> [u8; 12] fails { std.os.Errno } {
+        answer(state.error)?
+        let status: [u8; 12] = [0xFF; 12]
+        put_u32(mut status, 4, 0x0102_0304)
+        put_u32(mut status, 8, 0x0506_0708)
+        status
+    }
+}
+
+priv layer Breaks(state: view FakeControl): WinBreak {
+    fn flush(handle: u64) fails { std.os.Errno } {
+        note(state.log, DID_FLUSH)
+        answer(state.error)?
+    }
+    fn set_break(handle: u64) fails { std.os.Errno } {
+        note(state.log, DID_SET_BREAK)
+        answer(state.error)?
+    }
+    fn clear_break(handle: u64) fails { std.os.Errno } {
+        note(state.log, DID_CLEAR_BREAK)
+        answer(state.error)?
+    }
+}
+
+test "each bit of the modem status of Windows is one line" {
+    assert modem_lines_of(0) == InputLines { cts: false, dsr: false, dcd: false, ri: false }
+    assert modem_lines_of(0x10) == InputLines { cts: true, dsr: false, dcd: false, ri: false }
+    assert modem_lines_of(0x20) == InputLines { cts: false, dsr: true, dcd: false, ri: false }
+    assert modem_lines_of(0x40) == InputLines { cts: false, dsr: false, dcd: false, ri: true }
+    assert modem_lines_of(0x80) == InputLines { cts: false, dsr: false, dcd: true, ri: false }
+}
+
+test "RTS and DTR are set and cleared by their own functions" {
+    let state = fake_control()
+    provide { Lines(state) } {
+        let port = windows_port()
+        defer drop_port(move port)
+        set_line_with(mut port, .Rts, true)?
+        set_line_with(mut port, .Rts, false)?
+        set_line_with(mut port, .Dtr, true)?
+        set_line_with(mut port, .Dtr, false)?
+    }
+    assert state.log.load(.SeqCst) == 0x3456
+}
+
+test "RTS is Unsupported while flow control drives it, and Windows is not asked" {
+    let state = fake_control()
+    provide { Lines(state) } {
+        let port = windows_port()
+        defer drop_port(move port)
+        port.settings = Settings { baud: 9600, flow: .RtsCts }
+        assert (try { set_line_with(mut port, .Rts, true)? }) == .Err(Error.Unsupported)
+        assert (try { set_line_with(mut port, .Rts, false)? }) == .Err(Error.Unsupported)
+        set_line_with(mut port, .Dtr, false)?
+    }
+    assert state.log.load(.SeqCst) == 6
+}
+
+/// What the input lines, the waiting octets and a line give when the calls fail with `code`.
+priv fn control_failures(code: i32) -> (Result<InputLines, Error>, Result<u64, Error>, Result<(), Error>) {
+    let state = fake_control()
+    state.error = code
+    provide { Lines(state), Queues(state) } {
+        let port = windows_port()
+        defer drop_port(move port)
+        (try { input_lines_with(port)? }, try { comstat_count(port, 4)? }, try { set_line_with(mut port, .Dtr, true)? })
+    }
+}
+
+test "the input lines are read, and the codes of Windows on a line" {
+    let state = fake_control()
+    state.modem = 0xA0
+    provide { Lines(state) } {
+        let port = windows_port()
+        defer drop_port(move port)
+        assert input_lines_with(port)? == InputLines { cts: false, dsr: true, dcd: true, ri: false }
+    }
+    for code in [1i32, 50, 87] {
+        let (lines, _, line) = control_failures(code)
+        assert lines == .Err(Error.Unsupported)
+        assert line == .Err(Error.Unsupported)
+    }
+    let (lines, waiting, line) = control_failures(1167)
+    assert lines == .Err(Error.Disconnected)
+    assert waiting == .Err(Error.Disconnected)
+    assert line == .Err(Error.Disconnected)
+}
+
+test "the waiting octets are the two queues of COMSTAT" {
+    let state = fake_control()
+    provide { Queues(state) } {
+        let port = windows_port()
+        defer drop_port(move port)
+        assert comstat_count(port, COMSTAT_AT_IN_QUEUE)? == 0x0102_0304
+        assert comstat_count(port, COMSTAT_AT_OUT_QUEUE)? == 0x0506_0708
+    }
+}
+
+/// The calls of one `set_break` and what it gives, when the calls fail with `code`.
+priv fn break_calls(on: bool, code: i32) -> (u64, Result<(), Error>) {
+    let state = fake_control()
+    state.error = code
+    let result = provide { Breaks(state) } {
+        let port = windows_port()
+        defer drop_port(move port)
+        try { set_break_with(mut port, on)? }
+    }
+    (state.log.load(.SeqCst), result)
+}
+
+test "a break starts after the output is flushed, and ends without a wait" {
+    assert break_calls(true, 0) == (0xAB, .Ok(()))
+    assert break_calls(false, 0) == (0xC, .Ok(()))
+    // A flush that fails starts no break.
+    assert break_calls(true, 1167) == (0xA, .Err(Error.Disconnected))
+    assert break_calls(false, 1) == (0xC, .Err(Error.Unsupported))
+}

@@ -1,10 +1,86 @@
-/// The control lines on Windows: not written yet.
+/// The control lines on Windows. Translated on Linux and tested there against a stand-in for the calls; not linked or
+/// run on Windows, nor tried on adapters.
 namespace serial
 
+priv const SETRTS: u32 = 3
+priv const CLRRTS: u32 = 4
+priv const SETDTR: u32 = 5
+priv const CLRDTR: u32 = 6
+
+priv const MS_CTS_ON: u32 = 0x10
+priv const MS_DSR_ON: u32 = 0x20
+priv const MS_RING_ON: u32 = 0x40
+priv const MS_RLSD_ON: u32 = 0x80
+
+priv const ERROR_NOT_SUPPORTED: u32 = 50
+priv const ERROR_INVALID_PARAMETER: u32 = 87
+
+/// Like `WinCalls`, for the control lines. The `code` of the errors is that of
+/// `GetLastError`.
+priv service WinLines {
+    fn escape(handle: u64, function: u32) fails { std.os.Errno };
+    fn modem_status(handle: u64) -> u32 fails { std.os.Errno };
+}
+
+priv layer WinLines.Kernel: WinLines needs { System } {
+    fn escape(handle: u64, function: u32) fails { std.os.Errno } {
+        if System.escape_comm_function(handle, function) == 0 { fail windows_failure() }
+    }
+    fn modem_status(handle: u64) -> u32 fails { std.os.Errno } {
+        let status: u32 = 0
+        if System.get_comm_modem_status(handle, mut status) == 0 { fail windows_failure() }
+        status
+    }
+}
+
+/// The error of a call on the control lines or the break of an open port. Which codes a driver without the function
+/// gives was not tried: 1, 50 and 87 are taken to say so.
+priv fn control_error(code: u32) -> Error {
+    if code == ERROR_INVALID_FUNCTION || code == ERROR_NOT_SUPPORTED || code == ERROR_INVALID_PARAMETER {
+        .Unsupported
+    } else {
+        windows_error(code)
+    }
+}
+
+priv fn line_function(line: Line, on: bool) -> u32 {
+    match line {
+        .Rts => if on { SETRTS } else { CLRRTS },
+        .Dtr => if on { SETDTR } else { CLRDTR },
+    }
+}
+
+/// The lines in the bits that `GetCommModemStatus` gives.
+priv fn modem_lines_of(bits: u32) -> InputLines {
+    InputLines {
+        cts: bits & MS_CTS_ON != 0,
+        dsr: bits & MS_DSR_ON != 0,
+        dcd: bits & MS_RLSD_ON != 0,
+        ri: bits & MS_RING_ON != 0,
+    }
+}
+
+/// Microsoft calls it an error to set RTS while it is driven by flow control (`RTS_CONTROL_HANDSHAKE`): the sample
+/// driver `serial.sys` answers 87, others were not tried. So the driver is not asked.
+priv fn set_line_with(mut port: Port, line: Line, on: bool) needs { WinLines } fails { Error } {
+    let driven = match line { .Rts => port.settings.flow == FlowControl.RtsCts, .Dtr => false }
+    if driven { fail Error.Unsupported }
+    try { WinLines.escape(port.handle, line_function(line, on))? } catch {
+        std.os.Errno { code } => fail control_error(code.to_u32())
+    }
+}
+
+priv fn input_lines_with(port: Port) -> InputLines needs { WinLines } fails { Error } {
+    let bits = try { WinLines.modem_status(port.handle)? } catch {
+        std.os.Errno { code } => fail control_error(code.to_u32())
+    }
+    modem_lines_of(bits)
+}
+
 priv fn windows_set_line(mut port: Port, line: Line, on: bool) needs { System } fails { Error } {
-    fail .Unsupported
+    provide { WinLines.Kernel } { set_line_with(mut port, line, on)? }
 }
 
 priv fn windows_input_lines(port: Port) -> InputLines needs { System } fails { Error } {
-    fail .Unsupported
+    provide { WinLines.Kernel } { input_lines_with(port)? }
 }

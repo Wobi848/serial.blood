@@ -1,4 +1,4 @@
-/// The RS-485 mode on Windows: not written yet.
+/// The RS-485 mode is a matter of the Linux kernel: on Windows it is `Unsupported`.
 namespace serial
 
 priv fn windows_set_rs485(mut port: Port, mode: Option<Rs485>) needs { System } fails { Error } {

@@ -43,6 +43,14 @@ pub shareable extern service System {
     priv fn clear_comm_error(handle: u64, mut errors: u32, @ptr mut status: [u8]) -> i32 = "ClearCommError";
     @target(os: "windows")
     priv fn sleep(ms: u32) = "Sleep";
+    @target(os: "windows")
+    priv fn escape_comm_function(handle: u64, function: u32) -> i32 = "EscapeCommFunction";
+    @target(os: "windows")
+    priv fn get_comm_modem_status(handle: u64, mut status: u32) -> i32 = "GetCommModemStatus";
+    @target(os: "windows")
+    priv fn set_comm_break(handle: u64) -> i32 = "SetCommBreak";
+    @target(os: "windows")
+    priv fn clear_comm_break(handle: u64) -> i32 = "ClearCommBreak";
 }
 
 /// An open port, held by one owner until `close`.

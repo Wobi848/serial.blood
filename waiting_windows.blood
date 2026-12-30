@@ -1,10 +1,37 @@
-/// The waiting octets on Windows: not written yet.
+/// The waiting octets on Windows, from the `COMSTAT` of `ClearCommError`. Translated on Linux and tested there against
+/// a stand-in for the call; not linked or run on Windows, nor tried on adapters.
 namespace serial
 
+priv const COMSTAT_AT_IN_QUEUE: u64 = 4
+priv const COMSTAT_AT_OUT_QUEUE: u64 = 8
+
+/// Like `WinCalls`, for the waiting octets.
+priv service WinQueues {
+    /// `struct COMSTAT`: the flags, `cbInQue`, `cbOutQue`.
+    fn comm_status(handle: u64) -> [u8; 12] fails { std.os.Errno };
+}
+
+priv layer WinQueues.Kernel: WinQueues needs { System } {
+    fn comm_status(handle: u64) -> [u8; 12] fails { std.os.Errno } {
+        let errors: u32 = 0
+        let status: [u8; 12] = [0; 12]
+        if System.clear_comm_error(handle, mut errors, mut status) == 0 { fail windows_failure() }
+        status
+    }
+}
+
+/// The number at `at` of the `COMSTAT` of the port.
+priv fn comstat_count(port: Port, at: u64) -> u64 needs { WinQueues } fails { Error } {
+    let status = try { WinQueues.comm_status(port.handle)? } catch {
+        std.os.Errno { code } => fail windows_error(code.to_u32())
+    }
+    u32_at(status, at).to_u64()
+}
+
 priv fn windows_input_waiting(port: Port) -> u64 needs { System } fails { Error } {
-    fail .Unsupported
+    provide { WinQueues.Kernel } { comstat_count(port, COMSTAT_AT_IN_QUEUE)? }
 }
 
 priv fn windows_output_waiting(port: Port) -> u64 needs { System } fails { Error } {
-    fail .Unsupported
+    provide { WinQueues.Kernel } { comstat_count(port, COMSTAT_AT_OUT_QUEUE)? }
 }
