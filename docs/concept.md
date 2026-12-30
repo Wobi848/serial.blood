@@ -77,7 +77,8 @@ For Windows:
 - **Reads and writes are overlapped requests,** with the time limits of `SetCommTimeouts` as before, and a limit of
   this end a little behind them: WCH's driver did not end a synchronous `WriteFile` on a line stopped by XOFF. A
   request that runs past it is called off (`CancelIoEx`, then `PurgeComm`). Its memory is its own, and is kept for
-  good when the driver does not give it up: the kernel may still use it. A second thread calling off a synchronous
+  good when the driver does not give it up: the kernel may still use it. That port is then of no more use
+  (`Disconnected`), so there is at most one such request per port; the box for it is taken at `open`. A second thread calling off a synchronous
   call would return only if the driver obeyed.
 - **`write` goes out in pieces,** so that its length follows the speed and the limit. Nothing of a piece that was
   called off is written again.

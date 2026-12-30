@@ -8,7 +8,9 @@
 ///
 /// The kernel writes to the `OVERLAPPED` and reads or writes the octets until the request has ended. Both are
 /// therefore owned by the request (never the caller's slice), and a request that the driver does not give up is kept
-/// for as long as the program runs: its memory is never freed and never used again.
+/// for as long as the program runs: its memory is never freed and never used again. A port with such a request is not
+/// used any more, so that a parked read cannot swallow what arrives later and no second request is ever parked. The box
+/// that keeps it is taken at `open`, before any request: there is no moment at which it could be missing.
 namespace serial
 
 priv const ERROR_IO_PENDING: u32 = 997
@@ -38,6 +40,30 @@ priv struct Ended {
 
 priv fn keep_request(_request: Request) {}
 
+/// An empty box of `std.hot`, one for each port, for a request that may have to be kept.
+priv fn reserve_box() -> u64 fails { std.os.Errno } {
+    match std.hot.try_box_new_shared(request_of([])) {
+        .Ok(spare) => spare,
+        .Err(_) => fail std.os.Errno { code: ERROR_NOT_ENOUGH_MEMORY },
+    }
+}
+
+/// Gives back a box that nothing was kept in.
+priv fn release_box(spare: u64) { let _ = std.hot.try_box_drop<Request>(spare) }
+
+/// Keeps a request for good: a box that nobody takes out again is never freed, and the heap buffers do not move into
+/// it. The box is one port's alone and idle, so neither call can fail; if one did, it would end the program and free
+/// nothing.
+priv fn keep_in_box(spare: u64, move request: Request) {
+    let _ = std.hot.box_take<Request>(spare)
+    std.hot.box_put(spare, move request)
+}
+
+/// Fails when the port still has a request that the driver did not give up.
+priv fn usable(port: Port) fails { Error } {
+    if port.parked { fail Error.Disconnected }
+}
+
 /// A request for `octets`, which become its own.
 priv fn request_of(move octets: Vec<u8>) -> Request {
     Request { overlapped: [0, 0, 0, 0], octets }
@@ -57,9 +83,10 @@ priv fn with_grace(deadline: u64) -> u64 {
 
 /// Waits for the request that `started` with the given code, until `until`, then calls it off; `abort` is the
 /// `PurgeComm` flag for its direction, tried when `CancelIoEx` does not end it. `request` is emptied when it has to
-/// be kept: then its octets must not be looked at.
-priv fn settle(handle: u64, event: u64, mut request: Request, started: u32, until: u64, abort: u32) -> Ended
+/// be kept, and the port is marked as `parked`: then the octets must not be looked at.
+priv fn settle(mut port: Port, event: u64, mut request: Request, started: u32, until: u64, abort: u32) -> Ended
     needs { WinCalls, WinIo } {
+    let handle = port.handle
     if started != 0 && started != ERROR_IO_PENDING {
         // Nothing was queued: the kernel holds nothing.
         WinIo.close_event(event)
@@ -78,7 +105,8 @@ priv fn settle(handle: u64, event: u64, mut request: Request, started: u32, unti
         // The event stays open with the request.
         let overlapped = std.mem.replace(mut request.overlapped, [])
         let octets = std.mem.replace(mut request.octets, [])
-        WinIo.park(Request { overlapped, octets })
+        WinIo.park(port.spare, Request { overlapped, octets })
+        port.parked = true
         return Ended { count: 0, code: ERROR_OPERATION_ABORTED, cut: true }
     }
     let (count, code) = WinIo.result(handle, mut request.overlapped[0..4])

@@ -22,6 +22,7 @@ priv layer WinQueues.Kernel: WinQueues needs { System } {
 
 /// The number at `at` of the `COMSTAT` of the port.
 priv fn comstat_count(port: Port, at: u64) -> u64 needs { WinQueues } fails { Error } {
+    usable(port)?
     let status = try { WinQueues.comm_status(port.handle)? } catch {
         std.os.Errno { code } => fail windows_error(code.to_u32())
     }

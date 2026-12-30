@@ -2,6 +2,7 @@
 /// Windows by CI and run on Windows 11 with a CH343 and a CH340, both with WCH's drivers: open, set, read, write,
 /// drain, discard and close; there a `write` to a line stopped by XOFF never returned. Since then reads and writes are
 /// overlapped requests (`overlapped_windows.blood`), which was not run on Windows, nor was flow control with them.
+/// After a request that the driver did not give up, every call but `close` fails with `Disconnected`.
 namespace serial
 
 priv const GENERIC_READ_WRITE: u32 = 0xC000_0000
@@ -44,6 +45,9 @@ priv service WinCalls {
     /// The octets that the driver still has to send.
     fn output_queue(handle: u64) -> u64 fails { std.os.Errno };
     fn sleep(ms: u32);
+    /// An empty box of `std.hot` for a request that may have to be kept.
+    fn reserve() -> u64 fails { std.os.Errno };
+    fn release(spare: u64);
 }
 
 /// `GetLastError`, to be read directly after the call that failed.
@@ -82,6 +86,8 @@ priv layer WinCalls.Kernel: WinCalls needs { System } {
         u32_at(status, COMSTAT_AT_OUT_QUEUE).to_u64()
     }
     fn sleep(ms: u32) { System.sleep(ms) }
+    fn reserve() -> u64 fails { std.os.Errno } { reserve_box()? }
+    fn release(spare: u64) { release_box(spare) }
 }
 
 /// Like `WinCalls`, for the requests. `start_read`, `start_write` and `result` give the code of `GetLastError`,
@@ -97,8 +103,8 @@ priv service WinIo {
     /// `GetOverlappedResult` of a request that has ended, without waiting.
     fn result(handle: u64, mut overlapped: [u64]) -> (u64, u32);
     fn cancel(handle: u64, mut overlapped: [u64]);
-    /// Keeps the memory of a request that has not ended, for good.
-    fn park(move request: Request);
+    /// Keeps the memory of a request that has not ended, for good, in the box that was reserved for it.
+    fn park(spare: u64, move request: Request);
 }
 
 priv layer WinIo.Kernel: WinIo needs { System } {
@@ -127,18 +133,7 @@ priv layer WinIo.Kernel: WinIo needs { System } {
         (done.to_u64(), code)
     }
     fn cancel(handle: u64, mut overlapped: [u64]) { let _ = System.cancel_io(handle, mut overlapped) }
-    fn park(move request: Request) {
-        // A box of `std.hot` that nobody takes out again is never freed; the heap buffers do not move into it.
-        match std.hot.try_box_new_shared(move request) {
-            .Ok(_) => {}
-            // No box could be had. Returning would free what the kernel still uses, so this waits for good.
-            .Err(kept) => {
-                defer keep_request(kept)
-                let waiting = true
-                while waiting { System.sleep(1000) }
-            }
-        }
-    }
+    fn park(spare: u64, move request: Request) { keep_in_box(spare, move request) }
 }
 
 /// Sets the port and reads back what the driver made of it.
@@ -166,6 +161,8 @@ priv fn open_with(path: str, settings: Settings) -> Port needs { WinCalls } fail
         std.os.Errno { code } => fail windows_open_error(code.to_u32())
     }
     errdefer WinCalls.close(handle)
+    let spare = try { WinCalls.reserve()? } catch { std.os.Errno { code } => fail Error.System { code } }
+    errdefer WinCalls.release(spare)
     // The port keeps the time limits of whoever had it before: they are set anew.
     let timeouts = comm_timeouts(0, 0)
     // Both lines are asserted at open.
@@ -175,10 +172,11 @@ priv fn open_with(path: str, settings: Settings) -> Port needs { WinCalls } fail
         WinCalls.set_timeouts(handle, timeouts)?
         WinCalls.purge(handle, PURGE_RXABORT | PURGE_RXCLEAR)?
     } catch { std.os.Errno { code } => fail windows_setup_error(code.to_u32()), error => fail error }
-    Port { fd: -1, handle, settings, released, timeouts, queues: [] }
+    Port { fd: -1, handle, settings, released, timeouts, queues: [], spare, parked: false }
 }
 
 priv fn change_with(mut port: Port, settings: Settings) needs { WinCalls } fails { Error } {
+    usable(port)?
     try { windows_apply(port.handle, settings, port.released)? } catch {
         std.os.Errno { code } => fail windows_error(code.to_u32()),
         error => fail error
@@ -201,6 +199,7 @@ priv fn time_left(deadline: u64) -> u64 {
 
 priv fn read_with(mut port: Port, mut into: std.bytes.Bytes, deadline: u64) -> u64
     needs { WinCalls, WinIo } fails { Error } {
+    usable(port)?
     loop {
         let wanted = comm_timeouts(time_left(deadline), 0)
         // The limit of writing stays as it is.
@@ -212,7 +211,9 @@ priv fn read_with(mut port: Port, mut into: std.bytes.Bytes, deadline: u64) -> u
             arm(mut request, event)
             defer keep_request(request)
             let started = WinIo.start_read(port.handle, mut request.octets[0..4096], mut request.overlapped[0..4])
-            let ended = settle(port.handle, event, mut request, started, with_grace(deadline), PURGE_RXABORT)
+            let ended = settle(mut port, event, mut request, started, with_grace(deadline), PURGE_RXABORT)
+            // Its octets are the kernel's for good, so there is nothing to give.
+            usable(port)?
             // A request that was called off is a limit that the driver did not keep, not a port that is gone.
             if ended.code != 0 && !(ended.cut && ended.code == ERROR_OPERATION_ABORTED) {
                 fail windows_error(ended.code)
@@ -241,6 +242,7 @@ priv fn piece_len(settings: Settings, call_ns: u64) -> u64 requires settings.bau
 /// does not end it by itself, it is called off shortly after `deadline`, and nothing of it may be written again unless
 /// all of it went out.
 priv fn write_with(mut port: Port, octets: [u8], deadline: u64) -> Written needs { WinCalls, WinIo } fails { Error } {
+    usable(port)?
     let call_ns = std.num.min(WRITE_CALL_NS, time_left(deadline))
     let wanted = port.timeouts
     let limits = comm_timeouts(0, call_ns)
@@ -253,7 +255,7 @@ priv fn write_with(mut port: Port, octets: [u8], deadline: u64) -> Written needs
     arm(mut request, event)
     defer keep_request(request)
     let started = WinIo.start_write(port.handle, request.octets[0..piece], mut request.overlapped[0..4])
-    let done = settle(port.handle, event, mut request, started, with_grace(deadline), PURGE_TXABORT)
+    let done = settle(mut port, event, mut request, started, with_grace(deadline), PURGE_TXABORT)
     let count = std.num.min(done.count, piece)
     if done.cut {
         let expected = done.code == 0 || done.code == ERROR_OPERATION_ABORTED || done.code == ERROR_SEM_TIMEOUT
@@ -269,12 +271,14 @@ priv fn wait_room_with(deadline: u64) needs { WinCalls } {
     WinCalls.sleep(timeout_ms(std.num.min(WINDOWS_SLICE_NS, time_left(deadline))))
 }
 
-priv fn drain_with(handle: u64) needs { WinCalls } fails { Error } {
-    try { WinCalls.flush(handle)? } catch { std.os.Errno { code } => fail windows_error(code.to_u32()) }
+priv fn drain_with(port: Port) needs { WinCalls } fails { Error } {
+    usable(port)?
+    try { WinCalls.flush(port.handle)? } catch { std.os.Errno { code } => fail windows_error(code.to_u32()) }
 }
 
-priv fn purge_with(handle: u64, what: u32) needs { WinCalls } fails { Error } {
-    try { WinCalls.purge(handle, what)? } catch { std.os.Errno { code } => fail windows_error(code.to_u32()) }
+priv fn purge_with(port: Port, what: u32) needs { WinCalls } fails { Error } {
+    usable(port)?
+    try { WinCalls.purge(port.handle, what)? } catch { std.os.Errno { code } => fail windows_error(code.to_u32()) }
 }
 
 /// Flushes for `close`, which has nobody to tell when that fails.
@@ -352,19 +356,29 @@ priv fn windows_wait_room(mut port: Port, deadline: u64) needs { System } {
 }
 
 priv fn windows_drain(mut port: Port) needs { System } fails { Error } {
-    provide { WinCalls.Kernel } { drain_with(port.handle)? }
+    provide { WinCalls.Kernel } { drain_with(port)? }
 }
 
 priv fn windows_discard_input(mut port: Port) needs { System } fails { Error } {
-    provide { WinCalls.Kernel } { purge_with(port.handle, PURGE_RXABORT | PURGE_RXCLEAR)? }
+    provide { WinCalls.Kernel } { purge_with(port, PURGE_RXABORT | PURGE_RXCLEAR)? }
 }
 
 priv fn windows_discard_output(mut port: Port) needs { System } fails { Error } {
-    provide { WinCalls.Kernel } { purge_with(port.handle, PURGE_TXABORT | PURGE_TXCLEAR)? }
+    provide { WinCalls.Kernel } { purge_with(port, PURGE_TXABORT | PURGE_TXCLEAR)? }
+}
+
+/// A port with a parked request is only closed: a look at the queue, a flush or a purge could block behind it, and the
+/// box holds the request for good.
+priv fn finish_with(move port: Port, wait_ns: u64) needs { WinCalls } {
+    let Port { handle, settings, spare, parked, .. } = move port
+    if parked {
+        WinCalls.close(handle)
+    } else {
+        close_with(handle, std.num.min(settings.duration_ns(TAIL_OCTETS), TAIL_MAX_NS), wait_ns)
+        WinCalls.release(spare)
+    }
 }
 
 priv fn windows_close(move port: Port) needs { System } {
-    let Port { handle, settings, .. } = move port
-    let tail_ns = std.num.min(settings.duration_ns(TAIL_OCTETS), TAIL_MAX_NS)
-    provide { WinCalls.Kernel } { close_with(handle, tail_ns, CLOSE_WAIT_NS) }
+    provide { WinCalls.Kernel } { finish_with(move port, CLOSE_WAIT_NS) }
 }

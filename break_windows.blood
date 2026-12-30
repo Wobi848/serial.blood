@@ -23,6 +23,7 @@ priv layer WinBreak.Kernel: WinBreak needs { System } {
 
 /// Before a break starts the output is flushed, as `drain` does, so that it waits as it does on Linux.
 priv fn set_break_with(mut port: Port, on: bool) needs { WinBreak } fails { Error } {
+    usable(port)?
     try {
         if on {
             WinBreak.flush(port.handle)?

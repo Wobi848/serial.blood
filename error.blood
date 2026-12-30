@@ -21,7 +21,8 @@ pub enum Error {
     Refused { setting: Setting }
     /// The driver or the port cannot do this, such as control lines on a pseudo-terminal.
     Unsupported
-    /// The adapter was unplugged, or the other end of a pseudo-terminal closed.
+    /// The adapter was unplugged, or the other end of a pseudo-terminal closed. On Windows also: the driver did not
+    /// give up a request of this port, which is then of no more use (see `Port.read`). Close it and open it again.
     Disconnected
     /// The port took nothing more within the time; `written` octets were taken before.
     WriteTimeout { written: u64 }

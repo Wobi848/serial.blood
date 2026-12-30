@@ -76,7 +76,8 @@ priv fn take(fd: i32, settings: Settings) -> Port needs { System, std.sys.Poll }
     errdefer close_poller(mut readable)
     let writable = poller_for(fd, .Writable)?
     let released = Released { dtr: false, rts: false }
-    Port { fd, handle: 0, settings, released, timeouts: [0; 5], queues: [move readable, move writable] }
+    Port { fd, handle: 0, settings, released, timeouts: [0; 5], queues: [move readable, move writable],
+        spare: 0, parked: false }
 }
 
 /// Takes the terminal behind `fd` for this program alone; fails without changing anything when it is none or is held.

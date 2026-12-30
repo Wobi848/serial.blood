@@ -5,6 +5,7 @@ priv const ERROR_INVALID_FUNCTION: u32 = 1
 priv const ERROR_FILE_NOT_FOUND: u32 = 2
 priv const ERROR_PATH_NOT_FOUND: u32 = 3
 priv const ERROR_ACCESS_DENIED: u32 = 5
+priv const ERROR_NOT_ENOUGH_MEMORY: i32 = 8
 priv const ERROR_BAD_COMMAND: u32 = 22
 priv const ERROR_GEN_FAILURE: u32 = 31
 priv const ERROR_SHARING_VIOLATION: u32 = 32

@@ -100,6 +100,10 @@ pub linear struct Port {
     priv timeouts: [u32; 5]
     /// The queues that Linux waits on, at `READABLE` and `WRITABLE`. Windows has none.
     priv queues: Vec<std.sys.Poller>
+    /// On Windows the box of `std.hot` for a request that has to be kept; 0 on Linux.
+    priv spare: u64
+    /// A request on Windows was not given up by the driver: the port is not used any more.
+    priv parked: bool
 }
 
 /// Opens the port at `path` (such as `/dev/ttyUSB0`) for this program alone and sets it. What arrived before is
@@ -109,7 +113,8 @@ pub linear struct Port {
 /// `Marked` and `hang_up_on_close` are `Refused`. A driver that refuses the settings as a whole gives `System` with
 /// code 87 (or, as is said of some, 31), which does not say which one it did not like. With flow control the limits
 /// `XonLim` 2048 and `XoffLim` 512 are asked for, which were not tried: a driver that cannot do them would show in this
-/// way.
+/// way. On Windows `open` also sets room aside to keep a request that a driver does not give up (see `read`); without
+/// it, it gives `System` with code 8.
 pub fn open(path: str, settings: Settings) -> Port needs { System, std.sys.Poll } fails { Error } {
     if std.os.target() is .Windows { windows_open(path, settings)? } else { linux_open(path, settings)? }
 }
@@ -125,7 +130,10 @@ pub fn Port.change(mut port: Port, settings: Settings) needs { System } fails { 
 
 /// Appends what arrived to `into`, at most 4096 octets, and returns how many; waits up to `timeout_ns` for the first
 /// one and returns 0 when none came. A message may arrive in several pieces.
-/// On Windows it is not known whether a read notices that the adapter was unplugged.
+/// On Windows it is not known whether a read notices that the adapter was unplugged. A read whose driver does not end it
+/// is called off after the limit and can pass it by up to about 0.6 s. When the driver does not give it up at all, its
+/// memory is kept for as long as the program runs and the read fails with `Disconnected`; so does every later call on
+/// this port that would ask Windows for something. Close the port and open it again.
 pub fn Port.read(mut port: Port, mut into: std.bytes.Bytes, timeout_ns: u64) -> u64 needs { System, std.sys.Poll } fails { Error } {
     let deadline = deadline_after(timeout_ns)
     if std.os.target() is .Windows {
@@ -149,7 +157,8 @@ priv fn deadline_after(timeout_ns: u64) -> u64 {
 /// a second more when it is slow to give it up). Then `WriteTimeout` follows and nothing is written again, also when
 /// the line has started again meanwhile: `written` can be too small, not too large as far as the driver's own count
 /// is right. A driver that does not give the request up at all keeps its memory, and may still send those octets
-/// later. None of this was run on Windows.
+/// later; this `write` still gives `WriteTimeout`, and every later call on the port that would ask Windows for something
+/// gives `Disconnected`: close it and open it again. None of this was run on Windows.
 /// Measured with the synchronous calls of 0.3.0: with a CH343 and a CH340 and WCH's drivers the time on the line was
 /// within 6 ms of the computed one from 9600 baud up, so the pieces leave no gaps that add up to more; 10000 octets at
 /// 38400 baud: `write` came back after 2584.5 ms of 2604.2 computed. A call came back only when nearly all of its
@@ -247,6 +256,9 @@ pub fn Port.discard_output(mut port: Port) needs { System } fails { Error } {
 /// flow control is an empty queue followed by a flush; with flow control the line could stop at any time and the flush
 /// has no limit, so the adapter is given the time of 128 octets (at most half a second) instead, and the last octets
 /// could be lost. Not run on Windows, nor was it tried whether `CloseHandle` of a driver can wait for the line.
+/// A port whose driver did not give a request up (see `read`) is only closed, with no flush and no waiting of this
+/// library. It is not known whether `CloseHandle` then returns, whether the port becomes free, or whether the program
+/// can end while the request is still there.
 pub fn Port.close(move port: Port) needs { System, std.sys.Poll } {
     if std.os.target() is .Windows { windows_close(move port) } else { linux_close(move port) }
 }

@@ -4,6 +4,38 @@ namespace serial
 
 priv const SHORT_NS: u64 = 20_000_000
 
+/// The requests of the stand-in. A write ends at once, or never from the request `stuck_from` on.
+priv layer Requests(state: view FakeWindows): WinIo {
+    fn event() -> u64 fails { std.os.Errno } { 9 }
+    fn close_event(event: u64) {}
+    fn start_read(handle: u64, mut into: [u8], mut overlapped: [u64]) -> u32 {
+        keep(state.reading, 1)
+        for i in 0..into.len { into[i] = 0x41 }
+        if state.error_in_use == 0 { state.start_code } else { state.error_in_use.to_u32() }
+    }
+    fn start_write(handle: u64, octets: [u8], mut overlapped: [u64]) -> u32 {
+        keep(state.reading, 0)
+        count_up(state.writes, 1)
+        keep(state.length, octets.len.to_u32())
+        state.start_code
+    }
+    fn wait(event: u64, ms: u32) -> u32 {
+        let stuck = state.stuck_from != 0 && peek(state.writes) >= state.stuck_from
+        if !stuck || (peek(state.cancelled) > 0 && !state.cancel_fails) { 0 } else { 0x102 }
+    }
+    fn result(handle: u64, mut overlapped: [u64]) -> (u64, u32) {
+        if peek(state.reading) == 1 {
+            if peek(state.cancelled) > 0 { return (state.cancelled_count, state.cancelled_code) }
+            if still_silent(state.silent_reads) { return (0, 0) }
+            return (state.arrives, 0)
+        }
+        let count = std.num.min(state.takes, peek(state.length).to_u64())
+        if peek(state.cancelled) > 0 { (state.cancelled_count, state.cancelled_code) } else { (count, state.error_write) }
+    }
+    fn cancel(handle: u64, mut overlapped: [u64]) { count_up(state.cancelled, 1) }
+    fn park(spare: u64, move request: Request) { count_up(state.parked, 1) }
+}
+
 /// What a write to a driver that never ends it did, and what the stand-in was asked.
 @derive(Copy)
 priv struct Stuck {
@@ -127,4 +159,156 @@ test "a port whose adapter is gone is closed all the same" {
     state.error_in_use = 31
     provide { Stand(state) } { close_with(7, 0, 60_000_000_000) }
     assert state.closed.load(.SeqCst) == 1
+}
+
+test "a read that was called off delivers what it brought" {
+    let state = fake()
+    state.stuck_from = 1
+    state.writes.store(1, .SeqCst)
+    state.cancelled_count = 3
+    provide { Stand(state), Requests(state) } {
+        let port = windows_port()
+        defer drop_port(move port)
+        let into = std.bytes.Bytes.new()
+        assert read_with(mut port, mut into, deadline_after(SHORT_NS))? == 3
+        assert into.len() == 3
+    }
+}
+
+/// One write of 100 octets that is called off and then ends with `count` octets and `code`.
+priv fn called_off_write(count: u64, code: u32) -> Result<(u64, bool), Error> {
+    let state = fake()
+    state.stuck_from = 1
+    state.cancelled_count = count
+    state.cancelled_code = code
+    provide { Stand(state), Requests(state) } {
+        let port = windows_port()
+        defer drop_port(move port)
+        try {
+            let written = one_write(mut port, 100, 1_000_000)?
+            (written.count, written.gave_up)
+        }
+    }
+}
+
+test "a write that was called off but had gone out in full is no timeout" {
+    // 1 ms makes pieces of 16 octets.
+    assert called_off_write(16, 0) == .Ok((16, false))
+    assert called_off_write(15, 0) == .Ok((15, true))
+}
+
+test "an unexpected code after a write was called off is an error" {
+    assert called_off_write(0, 87) == .Err(Error.System { code: 87 })
+    assert called_off_write(0, 1167) == .Err(Error.Disconnected)
+}
+
+test "an unexpected code after a read was called off is an error" {
+    let state = fake()
+    state.stuck_from = 1
+    state.writes.store(1, .SeqCst)
+    state.cancelled_code = 87
+    provide { Stand(state), Requests(state) } {
+        let port = windows_port()
+        defer drop_port(move port)
+        let into = std.bytes.Bytes.new()
+        assert (try { read_with(mut port, mut into, deadline_after(SHORT_NS))? }) == .Err(Error.System { code: 87 })
+    }
+}
+
+/// What a write and a read give when `WriteFile` and `ReadFile` answer `code` at once. The request is never waited
+/// for when it was refused: the stand-in would not end it.
+priv fn answered_at_once(code: u32) -> (Result<u64, Error>, Result<u64, Error>) {
+    let state = fake()
+    state.start_code = code
+    state.arrives = 3
+    if code != 0 { state.stuck_from = 1 }
+    provide { Stand(state), Requests(state) } {
+        let port = windows_port()
+        defer drop_port(move port)
+        let written = try { one_write(mut port, 10, 1_000_000_000)?.count }
+        let into = std.bytes.Bytes.new()
+        let read = try { read_with(mut port, mut into, deadline_after(1_000_000_000))? }
+        assert state.cancelled.load(.SeqCst) == 0
+        (written, read)
+    }
+}
+
+test "a request that fails at once is an error and is not waited for" {
+    assert answered_at_once(87) == (.Err(Error.System { code: 87 }), .Err(Error.System { code: 87 }))
+    assert answered_at_once(1167) == (.Err(Error.Disconnected), .Err(Error.Disconnected))
+}
+
+test "a request that ends at once gives its octets" {
+    assert answered_at_once(0) == (.Ok(10), .Ok(3))
+}
+
+test "open fails when there is no room to keep a request, and closes the handle" {
+    let state = fake()
+    state.no_room = true
+    provide { Stand(state) } { assert open_failure("COM3", LINE_9600) == .Some(Error.System { code: 8 }) }
+    assert state.closed.load(.SeqCst) == 1
+}
+
+test "close releases the room for a request that was never needed" {
+    let state = fake()
+    provide { Stand(state) } { finish_with(windows_port(), 0) }
+    assert state.closed.load(.SeqCst) == 1
+    assert state.released.load(.SeqCst) == 1
+}
+
+test "after a read was parked every call fails and no second request is started" {
+    let state = fake()
+    let lines = fake_control()
+    state.stuck_from = 1
+    state.writes.store(1, .SeqCst)
+    state.cancel_fails = true
+    state.queued.store(300, .SeqCst)
+    provide { Stand(state), Requests(state), Lines(lines), Queues(lines), Breaks(lines) } {
+        let port = windows_port()
+        let into = std.bytes.Bytes.new()
+        let gone: Result<u64, Error> = .Err(Error.Disconnected)
+        assert (try { read_with(mut port, mut into, deadline_after(SHORT_NS))? }) == gone
+        assert port.parked && state.parked.load(.SeqCst) == 1
+        state.purged.store(0, .SeqCst)
+        assert (try { read_with(mut port, mut into, 0)? }) == gone
+        assert (try { one_write(mut port, 10, 0)?.count }) == gone
+        assert (try { change_with(mut port, LINE_9600)? }) == .Err(Error.Disconnected)
+        assert (try { drain_with(port)? }) == .Err(Error.Disconnected)
+        assert (try { purge_with(port, PURGE_RXCLEAR)? }) == .Err(Error.Disconnected)
+        assert (try { set_break_with(mut port, true)? }) == .Err(Error.Disconnected)
+        assert (try { set_break_with(mut port, false)? }) == .Err(Error.Disconnected)
+        assert (try { set_line_with(mut port, .Dtr, true)? }) == .Err(Error.Disconnected)
+        assert (try { input_lines_with(port)? }) == .Err(Error.Disconnected)
+        assert (try { comstat_count(port, COMSTAT_AT_IN_QUEUE)? }) == gone
+        finish_with(move port, 60_000_000_000)
+    }
+    // Only the one request, and nothing that could block at close.
+    assert state.parked.load(.SeqCst) == 1 && state.timeouts_set.load(.SeqCst) == 1
+    assert lines.log.load(.SeqCst) == 0
+    assert state.purged.load(.SeqCst) == 0 && state.flushed.load(.SeqCst) == 0 && state.slept.load(.SeqCst) == 0
+    assert state.closed.load(.SeqCst) == 1 && state.released.load(.SeqCst) == 0
+}
+
+test "a parked write gives WriteTimeout and leaves the port unusable" {
+    let state = fake()
+    state.stuck_from = 1
+    state.cancel_fails = true
+    provide { Stand(state), Requests(state) } {
+        let port = windows_port()
+        defer drop_port(move port)
+        assert one_write(mut port, 100, SHORT_NS)?.gave_up
+        assert (try { one_write(mut port, 100, SHORT_NS)?.count }) == .Err(Error.Disconnected)
+        assert state.writes.load(.SeqCst) == 1
+    }
+}
+
+// The real box of `std.hot`, on every system.
+test "the reserved box takes a parked request, and is released when it was not needed" {
+    let unused = reserve_box()?
+    release_box(unused)
+    assert std.hot.try_box_take<Request>(unused) is .None
+    let spare = reserve_box()?
+    keep_in_box(spare, request_of([1u8, 2, 3].to_vec()))
+    let kept = std.hot.try_box_take<Request>(spare)
+    assert kept is .Some(_)
 }
