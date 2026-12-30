@@ -2,37 +2,65 @@
 /// It prints what it measures; judging is left to the reader.
 namespace win_check
 
-priv const USAGE: str = "usage: win_check PORT_A PORT_B  (two adapters joined to each other; it sends on both)"
+priv const USAGE: str = "usage: win_check PORT_A PORT_B [STEP ...]  (two joined adapters, it sends on both; steps: $STEPS; default all)"
+
+/// The names of the steps, in the order in which all of them run.
+priv const STEPS: str = "1 2 3 4 5 6 7a 7b 7c 7d 7e 7f 8a 8b 9 10 11 12"
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Poll, std.sys.Stdio } {
     // Some steps listen on a thread of their own while they write.
     provide { serial.System, std.tasks.PoolTasks } {
         let arguments = std.os.args()
-        if arguments.len() != 2 {
+        let known = STEPS.split(" ")
+        let named = arguments.len() >= 2
+        let steps: Vec<str> = []
+        for i in 2..arguments.len() {
+            if !known.contains(arguments[i]) { named = false }
+            steps.push(arguments[i].clone())
+        }
+        if !named {
             std.sys.Stdio.eprintln(USAGE)
             2
         } else {
-            run(arguments[0], arguments[1])
+            run(arguments[0], arguments[1], if steps.is_empty() { known.view_of() } else { steps.view_of() })
             0
         }
     }
 }
 
-priv fn run(a: str, b: str) needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } {
+priv fn run(a: str, b: str, steps: [str]) needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } {
     let start = std.perf.now_ns()
     say("win_check: A = $a, B = $b")
-    step_second_open(a)
-    step_formats(a, b)
-    step_refused(a, b)
-    step_read_limits(a, b)
-    step_write_limits(a, b)
-    step_waiting(a, b)
-    // The steps that can leave a line stopped or in a break come after the plain ones.
-    step_xonxoff(a, b)
-    step_rtscts(a, b)
-    step_break(a, b)
-    step_change(a, b)
-    step_gaps(a, b)
-    step_again(a, b)
+    for name in steps {
+        // Printed before the step touches a port, so that a hang shows where it is.
+        say("-- step $name")
+        run_step(name, a, b)
+    }
     say("done after ${ms(std.perf.now_ns() - start)}")
+}
+
+/// Runs the step called `name`, one of `STEPS`. Those that can leave a line stopped or in a break come after the plain
+/// ones when all run.
+priv fn run_step(name: str, a: str, b: str) needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } {
+    match name {
+        "1" => step_second_open(a),
+        "2" => step_formats(a, b),
+        "3" => step_refused(a, b),
+        "4" => step_read_limits(a, b),
+        "5" => step_write_limits(a, b),
+        "6" => step_waiting(a, b),
+        "7a" => step_stop_a(a, b),
+        "7b" => step_stop_b(a, b),
+        "7c" => step_close(a, b, "7c A stopped", true),
+        "7d" => step_close(a, b, "7d A stopped", false),
+        "7e" => step_close(b, a, "7e B stopped", true),
+        "7f" => step_close(b, a, "7f B stopped", false),
+        "8a" => step_rtscts(a, b, "8a A with RtsCts, A to B"),
+        "8b" => step_rtscts(b, a, "8b B with RtsCts, B to A"),
+        "9" => step_break(a, b),
+        "10" => step_change(a, b),
+        "11" => step_gaps(a, b),
+        "12" => step_again(a, b),
+        _ => say("unknown step $name"),
+    }
 }

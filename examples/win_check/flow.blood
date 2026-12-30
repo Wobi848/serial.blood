@@ -8,9 +8,11 @@ priv fn open_xonxoff(path: str, other: str) needs { serial.System, std.sys.Poll,
     let settings = serial.Settings { baud: 9600, flow: .XonXoff }
     let first = serial.open(path, settings)?
     defer first.close()
+    defer calling("7a", "close of $path")
     let second = serial.open(other, settings)?
     defer second.close()
-    say("7 open both with XonXoff: ok")
+    defer calling("7a", "close of $other")
+    say("7a open both with XonXoff: ok")
 }
 
 /// Sends one octet and gives the other end time to take it.
@@ -21,36 +23,65 @@ priv fn signal(mut port: serial.Port, octet: u8)
     pause(50)
 }
 
-/// Stops `from` with a 0x13, writes 200 octets, then lets it go on. Returns whether anything was held.
-priv fn stop_and_go(from_path: str, to_path: str, way: str) -> bool
+/// Says which call comes next, for those that could hang.
+priv fn calling(way: str, call: str) needs { std.sys.Stdio } {
+    say("$way: calling $call")
+}
+
+/// Stops `from` with a 0x13, writes 200 octets, lets it go on, and writes 64 more.
+priv fn stop_and_go(from_path: str, to_path: str, way: str)
     needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } fails { serial.Error }
 {
     let to = serial.open(to_path, serial.Settings { baud: 9600 })?
     defer to.close()
+    defer calling(way, "close of $to_path (listening end)")
     let from = serial.open(from_path, serial.Settings { baud: 9600, flow: .XonXoff })?
     defer from.close()
+    defer calling(way, "close of $from_path (stopped end)")
     clear(mut from)?
     clear(mut to)?
+    calling(way, "write of 0x13")
     signal(mut to, XOFF)?
-    say("7 $way: input_waiting of the stopped end after 0x13: ${from.input_waiting()?} (0 = taken out)")
+    say("$way: input_waiting of the stopped end after 0x13: ${from.input_waiting()?} (0 = taken out)")
     let octets = counting(200, 0xFF)
+    calling(way, "write of 200")
     let start = std.perf.now_ns()
     let written: Result<(), serial.Error> = try from.write(octets.view_of(), 1_000 * MS)
-    say("7 $way: write of 200 after 0x13: ${outcome(move written)} after ${ms(std.perf.now_ns() - start)}")
+    say("$way: write of 200 after 0x13: ${outcome(move written)} after ${ms(std.perf.now_ns() - start)}")
     let got = std.bytes.Bytes.new()
     take(mut to, mut got, 200, 200, 1_000)?
     let before = got.len()
-    say("7 $way: before 0x11: ${compared(octets.view_of(), got.view_of())}; output_waiting ${from.output_waiting()?}")
+    calling(way, "output_waiting")
+    let waiting = from.output_waiting()?
+    say("$way: before 0x11: ${compared(octets.view_of(), got.view_of())}; output_waiting $waiting")
+    calling(way, "write of 0x11")
     let go = std.perf.now_ns()
     to.write([XON], 500 * MS)?
     take(mut to, mut got, 200, 500, 1_000)?
-    say("7 $way: within ${ms(std.perf.now_ns() - go)} after 0x11 came ${got.len() - before} more; in all ${compared(octets.view_of(), got.view_of())}")
+    say("$way: within ${ms(std.perf.now_ns() - go)} after 0x11 came ${got.len() - before} more; in all ${compared(octets.view_of(), got.view_of())}")
     if got.len() < 200 {
-        // Not everything came out: `close` is not to wait for the rest.
+        // Not everything came out: neither the next write nor `close` is to wait for the rest.
+        calling(way, "discard_output")
         from.discard_output()?
-        say("7 $way: rest discarded")
+        say("$way: rest discarded")
     }
-    before < 200
+    write_more(mut from, mut to, way)?
+}
+
+/// Does the port still work after a write that was called off: 64 octets of 0x80 to 0xBF, unlike those before.
+priv fn write_more(mut from: serial.Port, mut to: serial.Port, way: str)
+    needs { serial.System, std.sys.Poll, std.sys.Stdio } fails { serial.Error }
+{
+    clear(mut to)?
+    let octets: Vec<u8> = []
+    for octet in counting(64, 0xFF) { octets.push(octet | 0x80) }
+    calling(way, "write of 64 more")
+    let start = std.perf.now_ns()
+    let written: Result<(), serial.Error> = try from.write(octets.view_of(), 1_000 * MS)
+    say("$way: write of 64 more: ${outcome(move written)} after ${ms(std.perf.now_ns() - start)}")
+    let got = std.bytes.Bytes.new()
+    take(mut to, mut got, 64, 200, 1_000)?
+    say("$way: of the 64 more: ${compared(octets.view_of(), got.view_of())}")
 }
 
 /// Closes a port whose output is stopped, after `discard_output` or plainly, and says how long that took.
@@ -68,49 +99,33 @@ priv fn close_stopped(from_path: str, to_path: str, way: str, discard: bool)
         signal(mut to, XOFF)?
         from.write(octets.view_of(), 1_000 * MS)?
     }
-    say("7 $way, $how: write ${outcome(move written)}")
-    try { say("7 $way, $how: output_waiting before ${from.output_waiting()?}") } catch { error => failed("7 $way", error) }
+    say("$way, $how: write ${outcome(move written)}")
+    try { say("$way, $how: output_waiting before ${from.output_waiting()?}") } catch { error => failed(way, error) }
     let start = std.perf.now_ns()
     let discarded: Result<(), serial.Error> = if discard { try from.discard_output() } else { .Ok(()) }
     from.close()
-    say("7 $way, $how: took ${ms(std.perf.now_ns() - start)}, discard_output ${outcome(move discarded)}")
+    say("$way, $how: took ${ms(std.perf.now_ns() - start)}, discard_output ${outcome(move discarded)}")
     let got = std.bytes.Bytes.new()
     take(mut to, mut got, 200, 200, 1_000)?
-    say("7 $way, $how: ${got.len()} octets arrived during or after it")
+    say("$way, $how: ${got.len()} octets arrived during or after it")
     to.write([XON], 500 * MS)?
     clear(mut to)?
 }
 
-priv fn holds(from_path: str, to_path: str, way: str) -> bool
-    needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
-{
-    try { stop_and_go(from_path, to_path, way)? } catch {
-        error => {
-            failed("7 $way", error)
-            false
-        }
-    }
+fn step_stop_a(a: str, b: str) needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } {
+    try { open_xonxoff(a, b)? } catch { error => failed("7a open both with XonXoff", error) }
+    try { stop_and_go(a, b, "7a A stopped, A to B")? } catch { error => failed("7a", error) }
 }
 
-/// Both closes, only for one adapter: the plain one may take 30 s.
-priv fn closes(from_path: str, to_path: str, way: str)
-    needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
-{
-    try { close_stopped(from_path, to_path, way, true)? } catch { error => failed("7 $way", error) }
-    try { close_stopped(from_path, to_path, way, false)? } catch { error => failed("7 $way", error) }
+fn step_stop_b(a: str, b: str) needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } {
+    try { stop_and_go(b, a, "7b B stopped, B to A")? } catch { error => failed("7b", error) }
 }
 
-fn step_xonxoff(a: str, b: str) needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } {
-    try { open_xonxoff(a, b)? } catch { error => failed("7 open both with XonXoff", error) }
-    let a_holds = holds(a, b, "A stopped, A to B")
-    let b_holds = holds(b, a, "B stopped, B to A")
-    if a_holds {
-        closes(a, b, "A stopped")
-    } else if b_holds {
-        closes(b, a, "B stopped")
-    } else {
-        say("7 close of a stopped port: not measured, neither adapter stopped")
-    }
+/// One close of a stopped port; the plain one may take 30 s.
+fn step_close(from_path: str, to_path: str, way: str, discard: bool)
+    needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
+{
+    try { close_stopped(from_path, to_path, way, discard)? } catch { error => failed(way, error) }
 }
 
 priv fn rtscts(from_path: str, to_path: str, way: str)
@@ -118,26 +133,32 @@ priv fn rtscts(from_path: str, to_path: str, way: str)
 {
     let to = serial.open(to_path, serial.Settings { baud: 9600 })?
     defer to.close()
+    defer calling(way, "close of $to_path (listening end)")
     let from = serial.open(from_path, serial.Settings { baud: 9600, flow: .RtsCts })?
     defer from.close()
-    say("8 $way: open with RtsCts ok")
+    defer calling(way, "close of $from_path (RtsCts end)")
+    say("$way: open with RtsCts ok")
     // Deferred after `close`, so it runs before it.
-    defer discard(mut from)
+    defer discard(mut from, way)
     clear(mut to)?
     let octets = counting(64, 0xFF)
+    calling(way, "write of 64")
     let start = std.perf.now_ns()
     let written: Result<(), serial.Error> = try from.write(octets.view_of(), 500 * MS)
-    say("8 $way: write of 64 ${outcome(move written)} after ${ms(std.perf.now_ns() - start)}")
+    say("$way: write of 64 ${outcome(move written)} after ${ms(std.perf.now_ns() - start)}")
     let got = std.bytes.Bytes.new()
     take(mut to, mut got, 64, 200, 1_000)?
-    say("8 $way: ${compared(octets.view_of(), got.view_of())}; input_lines ${lines(from)}; output_waiting ${from.output_waiting()?}")
+    calling(way, "output_waiting")
+    let waiting = from.output_waiting()?
+    say("$way: ${compared(octets.view_of(), got.view_of())}; input_lines ${lines(from)}; output_waiting $waiting")
     let on: Result<(), serial.Error> = try from.set_rts(true)
     let off: Result<(), serial.Error> = try from.set_rts(false)
-    say("8 $way: set_rts(true) ${outcome(move on)}, set_rts(false) ${outcome(move off)} (expected Unsupported)")
+    say("$way: set_rts(true) ${outcome(move on)}, set_rts(false) ${outcome(move off)} (expected Unsupported)")
 }
 
-priv fn discard(mut port: serial.Port) needs { serial.System, std.sys.Stdio } {
-    try { port.discard_output()? } catch { error => failed("8 discard_output", error) }
+priv fn discard(mut port: serial.Port, way: str) needs { serial.System, std.sys.Stdio } {
+    calling(way, "discard_output")
+    try { port.discard_output()? } catch { error => failed("$way, discard_output", error) }
 }
 
 /// The input lines as text, or the error.
@@ -150,7 +171,6 @@ fn lines(port: serial.Port) -> str needs { serial.System } {
     }
 }
 
-fn step_rtscts(a: str, b: str) needs { serial.System, std.sys.Poll, std.sys.Stdio } {
-    try { rtscts(a, b, "A with RtsCts, A to B")? } catch { error => failed("8 A with RtsCts", error) }
-    try { rtscts(b, a, "B with RtsCts, B to A")? } catch { error => failed("8 B with RtsCts", error) }
+fn step_rtscts(from_path: str, to_path: str, way: str) needs { serial.System, std.sys.Poll, std.sys.Stdio } {
+    try { rtscts(from_path, to_path, way)? } catch { error => failed(way, error) }
 }
