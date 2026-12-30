@@ -80,11 +80,13 @@ priv fn refused_speed(wanted: u32, taken: u32) -> bool {
     refused_setting(settings, reported(settings, taken)) == .Some(Setting.Speed)
 }
 
+@target(os: "linux")
 test "struct termios2 has 44 octets" {
     assert TERMIOS_LEN == 4 * 4 + 1 + 19 + 2 * 4
     assert termios_of(Settings { baud: 9600 }).len() == 44
 }
 
+@target(os: "linux")
 test "every combination sets its flags in their places and no other octet" {
     let all = shapes(0x0403_0201)
     assert all.len() == 120
@@ -105,6 +107,7 @@ test "every combination sets its flags in their places and no other octet" {
     }
 }
 
+@target(os: "linux")
 test "the speed stands in both fields, also the largest u32" {
     for baud in [1u32, 76_800, 250_000, 4_294_967_295] {
         let octets = termios_of(Settings { baud })
@@ -113,6 +116,7 @@ test "the speed stands in both fields, also the largest u32" {
     }
 }
 
+@target(os: "linux")
 test "a speed up to 2 percent above or below is taken, one further off is refused" {
     assert !refused_speed(9600, 9600)
     assert !refused_speed(9600, 9601)
@@ -129,6 +133,7 @@ test "a speed up to 2 percent above or below is taken, one further off is refuse
     assert refused_speed(1, 2)
 }
 
+@target(os: "linux")
 test "the tolerance holds at the largest u32" {
     assert !refused_speed(4_294_967_295, 4_294_967_295)
     assert !refused_speed(4_294_967_295, 4_209_067_950)
@@ -139,6 +144,7 @@ test "the tolerance holds at the largest u32" {
     assert refused_speed(4_210_752_249, 4_294_967_295)
 }
 
+@target(os: "linux")
 test "the speed is judged by ospeed, the speed of sending" {
     let settings = Settings { baud: 9600 }
     let octets = termios_of(settings)
@@ -148,6 +154,7 @@ test "the speed is judged by ospeed, the speed of sending" {
     assert refused_setting(settings, octets) == .Some(Setting.Speed)
 }
 
+@target(os: "linux")
 test "the first flag that differs names the setting: data bits, parity, stop bits, flow control" {
     for wanted in shapes(9600) {
         for taken in shapes(9600) {
@@ -167,12 +174,14 @@ test "the first flag that differs names the setting: data bits, parity, stop bit
     }
 }
 
+@target(os: "linux")
 test "a wrong speed is named before wrong flags" {
     let wanted = Settings { baud: 9600 }
     let taken = Settings { baud: 19200, data_bits: .Seven, parity: .Odd, stop_bits: .Two }
     assert refused_setting(wanted, termios_of(taken)) == .Some(Setting.Speed)
 }
 
+@target(os: "linux")
 test "flags that say nothing about the settings are not refused" {
     for wanted in shapes(9600) {
         let octets = termios_of(wanted)
@@ -193,6 +202,7 @@ priv fn with_close_and_errors(base: Settings) -> Vec<Settings> {
     all
 }
 
+@target(os: "linux")
 test "marked errors are PARMRK with INPCK, also without parity, and hanging up is HUPCL" {
     for parity in [Parity.None, Parity.Even, Parity.Mark] {
         for flow in [FlowControl.None, FlowControl.XonXoff] {
@@ -209,6 +219,7 @@ test "marked errors are PARMRK with INPCK, also without parity, and hanging up i
     }
 }
 
+@target(os: "linux")
 test "line errors and hanging up that the driver did not take are refused" {
     for wanted in with_close_and_errors(Settings { baud: 9600 }) {
         for taken in with_close_and_errors(Settings { baud: 9600 }) {
@@ -229,6 +240,7 @@ test "line errors and hanging up that the driver did not take are refused" {
     assert refused_setting(marked, octets) == .Some(Setting.LineErrors)
 }
 
+@target(os: "linux")
 test "XonXoff is refused when the driver takes only one direction of it" {
     let wanted = Settings { baud: 9600, flow: .XonXoff }
     for taken in [C_IXON, C_IXOFF] {
@@ -238,6 +250,7 @@ test "XonXoff is refused when the driver takes only one direction of it" {
     }
 }
 
+@target(os: "linux")
 test "without flow control the octets are those of 0.1.0" {
     // 38400 8N1: c_cflag 0x18B0, VMIN 1, the speed 0x9600 twice.
     let plain: [u8; 44] = [

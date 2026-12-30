@@ -31,12 +31,14 @@ priv fn paths(ports: [PortInfo]) -> str {
     out
 }
 
+@target(os: "linux")
 test "a computer without /sys/class/tty has no ports" {
     provide { std.sys.MemFs } {
         assert list_under("/r")?.is_empty()
     }
 }
 
+@target(os: "linux")
 test "a /sys/class/tty that is no folder is an error, not an empty list" {
     provide { std.sys.MemFs } {
         file("/r/sys/class/tty", "")?
@@ -44,6 +46,7 @@ test "a /sys/class/tty that is no folder is an error, not an empty list" {
     }
 }
 
+@target(os: "linux")
 test "a USB adapter is listed with its names and its stable path" {
     provide { std.sys.MemFs } {
         usb_tty("ttyUSB0", "1-1")?
@@ -68,6 +71,7 @@ test "a USB adapter is listed with its names and its stable path" {
     }
 }
 
+@target(os: "linux")
 test "an adapter without a product name does not take the one of its hub" {
     provide { std.sys.MemFs } {
         usb_tty("ttyACM0", "1-2")?
@@ -78,6 +82,7 @@ test "an adapter without a product name does not take the one of its hub" {
     }
 }
 
+@target(os: "linux")
 test "a product far above the device is not looked for" {
     provide { std.sys.MemFs } {
         tty("ttyS0", "board/a/b/c/d/e")?
@@ -88,6 +93,7 @@ test "a product far above the device is not looked for" {
     }
 }
 
+@target(os: "linux")
 test "placeholders, consoles and pseudo-terminals are left out" {
     provide { std.sys.MemFs } {
         tty("ttyS0", "pnp/00")?
@@ -104,6 +110,7 @@ test "placeholders, consoles and pseudo-terminals are left out" {
     }
 }
 
+@target(os: "linux")
 test "USB adapters come first, numbers in order" {
     provide { std.sys.MemFs } {
         tty("ttyAMA0", "amba/0")?
@@ -126,18 +133,21 @@ priv fn ids(vendor: Option<str>, product: Option<str>) -> (Option<u16>, Option<u
     (ports[0].vendor_id, ports[0].product_id)
 }
 
+@target(os: "linux")
 test "a USB adapter is listed with its vendor and product number" {
     provide { std.sys.MemFs } {
         assert ids(.Some("1a86\n"), .Some("55d3\n"))? == (.Some(0x1A86), .Some(0x55D3))
     }
 }
 
+@target(os: "linux")
 test "a number without a line end, with zeros or in upper case is read" {
     provide { std.sys.MemFs } {
         assert ids(.Some("0001"), .Some("ABCF\n"))? == (.Some(1), .Some(0xABCF))
     }
 }
 
+@target(os: "linux")
 test "a missing number file leaves only that number out" {
     provide { std.sys.MemFs } {
         assert ids(.None, .Some("55d3\n"))? == (.None, .Some(0x55D3))
@@ -147,6 +157,7 @@ test "a missing number file leaves only that number out" {
     }
 }
 
+@target(os: "linux")
 test "what is not exactly four hexadecimal digits is no number" {
     let bad: Vec<str> = ["", "\n", "wxyz\n", "1a8g\n", "+1a8\n", "-001\n", "0x1a\n", "1a8\n", "1a86f\n", "01a86\n", " 1a86\n", "1a86 \n", "1a86\n\n", "1a86\n55d3\n"]
     for text in bad {
@@ -156,6 +167,7 @@ test "what is not exactly four hexadecimal digits is no number" {
     }
 }
 
+@target(os: "linux")
 test "a port that is not USB has no vendor or product number" {
     provide { std.sys.MemFs } {
         tty("ttyAMA0", "amba/0")?
@@ -167,6 +179,7 @@ test "a port that is not USB has no vendor or product number" {
 }
 
 /// Newer kernels (seen with 6.12) put two devices of the serial-base bus between a UART and its `tty`.
+@target(os: "linux")
 test "ports behind the serial-base bus are listed, placeholders left out" {
     provide { std.sys.MemFs } {
         tty("ttyS0", "pnp0/00:01/00:01:0/00:01:0.0")?
@@ -179,6 +192,7 @@ test "ports behind the serial-base bus are listed, placeholders left out" {
     }
 }
 
+@target(os: "linux")
 test "what is missing or unreadable for one port does not lose the others" {
     provide { std.sys.MemFs } {
         usb_tty("ttyUSB0", "1-1")?
@@ -195,6 +209,7 @@ test "what is missing or unreadable for one port does not lose the others" {
     }
 }
 
+@target(os: "linux")
 test "text from an adapter loses control characters and is cut" {
     provide { std.sys.MemFs } {
         usb_tty("ttyUSB0", "1-1")?

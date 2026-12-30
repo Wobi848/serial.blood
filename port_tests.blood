@@ -14,6 +14,7 @@ priv fn open_error(path: str, settings: Settings) -> Option<Error> needs { Syste
 
 priv fn open_descriptors() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.list("/proc/self/fd")?.len() }
 
+@target(os: "linux")
 test "what is no terminal is refused with NotSerial" {
     provide { System, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs } {
         let directory = std.r#test.TempDir.with_prefix("serial")?
@@ -26,6 +27,7 @@ test "what is no terminal is refused with NotSerial" {
     }
 }
 
+@target(os: "linux")
 test "a path that names nothing is NotFound, also one with a NUL octet" {
     provide { System, std.sys.Poll.Live } {
         assert open_error("/dev/serial-blood-none", LINE) == .Some(Error.NotFound)
@@ -51,6 +53,7 @@ priv fn exclusive_at(fd: i32) -> bool needs { System } fails { std.os.Errno } {
     u32_at(octets, 0) != 0
 }
 
+@target(os: "linux")
 test "a file the user may not open is Denied, and NotSerial for one who may open it all the same" {
     provide { System, std.sys.Poll.Live, std.sys.SystemFs } {
         let expected = if overrides_file_modes()? { Error.NotSerial } else { Error.Denied }
@@ -58,6 +61,7 @@ test "a file the user may not open is Denied, and NotSerial for one who may open
     }
 }
 
+@target(os: "linux")
 test "the descriptor does not block and is not handed to child programs" {
     provide { System, std.sys.Poll.Live, std.sys.SystemFs } {
         let pty = make_pty()?
@@ -71,6 +75,7 @@ test "the descriptor does not block and is not handed to child programs" {
     }
 }
 
+@target(os: "linux")
 test "a second open gives InUse and leaves the first alone" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -93,6 +98,7 @@ test "a second open gives InUse and leaves the first alone" {
     }
 }
 
+@target(os: "linux")
 test "a port that another program has locked is InUse and not disturbed" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -111,6 +117,7 @@ test "a port that another program has locked is InUse and not disturbed" {
     }
 }
 
+@target(os: "linux")
 test "a file that is no terminal is NotSerial also while another program has locked it" {
     provide { System, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs } {
         let directory = std.r#test.TempDir.with_prefix("serial")?
@@ -126,6 +133,7 @@ test "a file that is no terminal is NotSerial also while another program has loc
 
 /// A program with CAP_SYS_ADMIN is not kept out by TIOCEXCL: it gets a descriptor all the same. `take` is given one
 /// that was opened before the port was taken, which is the same for the library.
+@target(os: "linux")
 test "a port taken with TIOCEXCL alone is InUse and not disturbed, also for one who may open it" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -148,6 +156,7 @@ test "a port taken with TIOCEXCL alone is InUse and not disturbed, also for one 
     }
 }
 
+@target(os: "linux")
 test "a port closed here is no longer taken and can be opened again" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -163,6 +172,7 @@ test "a port closed here is no longer taken and can be opened again" {
     }
 }
 
+@target(os: "linux")
 test "the speed is read back as it was set" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -179,6 +189,7 @@ test "the speed is read back as it was set" {
     }
 }
 
+@target(os: "linux")
 test "the line is raw with two stop bits when asked" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -192,6 +203,7 @@ test "the line is raw with two stop bits when asked" {
 }
 
 // A pseudo-terminal keeps CRTSCTS and has no wires: this shows that the flags reach the kernel, not that a line stops.
+@target(os: "linux")
 test "flow control reaches the kernel and a change takes it away again" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -208,6 +220,7 @@ test "flow control reaches the kernel and a change takes it away again" {
 }
 
 // A pseudo-terminal keeps HUPCL and has no wires: this shows that the flag reaches the kernel, not that a line drops.
+@target(os: "linux")
 test "marked errors and hanging up reach the kernel, and a change takes them away again" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -228,6 +241,7 @@ test "marked errors and hanging up reach the kernel, and a change takes them awa
     }
 }
 
+@target(os: "linux")
 test "a setting the driver drops is Refused and the port stays free" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -245,6 +259,7 @@ test "a setting the driver drops is Refused and the port stays free" {
     }
 }
 
+@target(os: "linux")
 test "a refused change keeps the settings the port reports" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -266,6 +281,7 @@ priv layer NoWritable: std.sys.Poll needs { std.sys.Poll } {
     ..
 }
 
+@target(os: "linux")
 test "an open that fails at its last step leaves the port free and no descriptor behind" {
     provide { System, std.sys.SystemFs, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -279,6 +295,7 @@ test "an open that fails at its last step leaves the port free and no descriptor
     }
 }
 
+@target(os: "linux")
 test "many opens and closes, also failed ones, leak no descriptor" {
     provide { System, std.sys.Poll.Live, std.sys.SystemFs } {
         let pty = make_pty()?

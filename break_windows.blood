@@ -1,0 +1,6 @@
+/// A break on Windows: not written yet.
+namespace serial
+
+priv fn windows_set_break(mut port: Port, on: bool) needs { System } fails { Error } {
+    fail .Unsupported
+}

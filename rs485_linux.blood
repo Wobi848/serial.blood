@@ -1,0 +1,103 @@
+/// The RS-485 mode as Linux takes it: `struct serial_rs485`.
+namespace serial
+
+priv const TIOCGRS485: u64 = 0x542E
+priv const TIOCSRS485: u64 = 0x542F
+
+priv const RS485_ENABLED: u32 = 0x1
+priv const RS485_RTS_ON_SEND: u32 = 0x2
+priv const RS485_RTS_AFTER_SEND: u32 = 0x4
+priv const RS485_RX_DURING_TX: u32 = 0x10
+/// Bus termination. It belongs to the wiring and `Rs485` has no field for it, so turning the mode on keeps it.
+priv const RS485_TERMINATE_BUS: u32 = 0x20
+/// The flags that `Rs485` says something about.
+priv const RS485_KNOWN: u32 = RS485_ENABLED | RS485_RTS_ON_SEND | RS485_RTS_AFTER_SEND | RS485_RX_DURING_TX
+
+priv const RS485_AT_FLAGS: u64 = 0
+priv const RS485_AT_DELAY_BEFORE: u64 = 4
+priv const RS485_AT_DELAY_AFTER: u64 = 8
+
+priv fn flag_when(on: bool, flag: u32) -> u32 { if on { flag } else { 0 } }
+
+/// The mode as the kernel takes it: `struct serial_rs485`, its padding 0. `.None` is all 0.
+priv fn rs485_octets(mode: Option<Rs485>) -> [u8; 32] {
+    let octets: [u8; 32] = [0; 32]
+    if mode is .Some(wanted) {
+        let flags = RS485_ENABLED | flag_when(wanted.rts_on_send, RS485_RTS_ON_SEND)
+            | flag_when(wanted.rts_after_send, RS485_RTS_AFTER_SEND)
+            | flag_when(wanted.receive_own, RS485_RX_DURING_TX)
+        put_u32(mut octets, RS485_AT_FLAGS, flags)
+        put_u32(mut octets, RS485_AT_DELAY_BEFORE, wanted.delay_before_send_ms)
+        put_u32(mut octets, RS485_AT_DELAY_AFTER, wanted.delay_after_send_ms)
+    }
+    octets
+}
+
+/// The mode in a `struct serial_rs485` that the kernel filled.
+priv fn rs485_of(octets: [u8]) -> Option<Rs485> requires octets.len == 32 {
+    let flags = u32_at(octets, RS485_AT_FLAGS)
+    if flags & RS485_ENABLED == 0 { return .None }
+    .Some(Rs485 {
+        rts_on_send: flags & RS485_RTS_ON_SEND != 0,
+        rts_after_send: flags & RS485_RTS_AFTER_SEND != 0,
+        delay_before_send_ms: u32_at(octets, RS485_AT_DELAY_BEFORE),
+        delay_after_send_ms: u32_at(octets, RS485_AT_DELAY_AFTER),
+        receive_own: flags & RS485_RX_DURING_TX != 0,
+    })
+}
+
+/// Whether the driver, which now reports `octets`, took `wanted`. Flags that `Rs485` does not name are not compared,
+/// and when the mode was to be turned off only that it is off counts.
+priv fn rs485_taken(wanted: Option<Rs485>, octets: [u8]) -> bool requires octets.len == 32 {
+    let flags = u32_at(octets, RS485_AT_FLAGS)
+    if wanted.is_none() { return flags & RS485_ENABLED == 0 }
+    let sent = rs485_octets(wanted)
+    flags & RS485_KNOWN == u32_at(sent, RS485_AT_FLAGS)
+        && u32_at(octets, RS485_AT_DELAY_BEFORE) == u32_at(sent, RS485_AT_DELAY_BEFORE)
+        && u32_at(octets, RS485_AT_DELAY_AFTER) == u32_at(sent, RS485_AT_DELAY_AFTER)
+}
+
+/// The error of setting the mode. Linux's serial core answers EINVAL for a flag that its driver does not support.
+priv fn rs485_set_error(code: i32) -> Error {
+    if code == EINVAL { .Refused { setting: .Rs485 } } else { line_error(code) }
+}
+
+/// The two calls of the mode, a service of their own so that the tests can stand in for a driver that has it.
+priv service Rs485Calls {
+    /// TIOCGRS485.
+    fn get(mut octets: [u8; 32]) fails { std.os.Errno };
+    /// TIOCSRS485. The kernel may write what it took into `octets`.
+    fn set(mut octets: [u8; 32]) fails { std.os.Errno };
+}
+
+priv layer Rs485Calls.Kernel(fd: i32): Rs485Calls needs { System } {
+    fn get(mut octets: [u8; 32]) fails { std.os.Errno } { let _ = System.ioctl_octets(fd, TIOCGRS485, mut octets)? }
+    fn set(mut octets: [u8; 32]) fails { std.os.Errno } { let _ = System.ioctl_octets(fd, TIOCSRS485, mut octets)? }
+}
+
+/// The octets the driver reports.
+priv fn read_rs485() -> [u8; 32] needs { Rs485Calls } fails { Error } {
+    let octets: [u8; 32] = [0; 32]
+    try { Rs485Calls.get(mut octets)? } catch { std.os.Errno { code } => fail line_error(code) }
+    octets
+}
+
+/// What `Port.set_rs485` does.
+priv fn switch_rs485(mode: Option<Rs485>) needs { Rs485Calls } fails { Error } {
+    let wanted = rs485_octets(mode)
+    if mode.is_some() {
+        let termination = u32_at(read_rs485()?, RS485_AT_FLAGS) & RS485_TERMINATE_BUS
+        let flags = u32_at(wanted, RS485_AT_FLAGS) | termination
+        put_u32(mut wanted, RS485_AT_FLAGS, flags)
+    }
+    try { Rs485Calls.set(mut wanted)? } catch { std.os.Errno { code } => fail rs485_set_error(code) }
+    if !rs485_taken(mode, read_rs485()?) { fail Error.Refused { setting: .Rs485 } }
+}
+
+priv fn linux_set_rs485(mut port: Port, mode: Option<Rs485>) needs { System } fails { Error } {
+    provide { Rs485Calls.Kernel(port.fd) } { switch_rs485(mode)? }
+}
+
+priv fn linux_rs485(port: Port) -> Option<Rs485> needs { System } fails { Error } {
+    provide { Rs485Calls.Kernel(port.fd) } { rs485_of(read_rs485()?) }
+}

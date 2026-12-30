@@ -1,21 +1,6 @@
 /// The control lines of a serial port: RTS and DTR go out, CTS, DSR, DCD and RI come in.
 namespace serial
 
-priv const TIOCMGET: u64 = 0x5415
-/// Sets the lines whose bits are in the `int` it is given, and no other.
-priv const TIOCMBIS: u64 = 0x5416
-/// Clears the lines whose bits are in the `int` it is given, and no other.
-priv const TIOCMBIC: u64 = 0x5417
-
-priv const TIOCM_DTR: u32 = 0x2
-priv const TIOCM_RTS: u32 = 0x4
-priv const TIOCM_CTS: u32 = 0x20
-priv const TIOCM_CAR: u32 = 0x40
-priv const TIOCM_RNG: u32 = 0x80
-priv const TIOCM_DSR: u32 = 0x100
-
-priv const EOPNOTSUPP: i32 = 95
-
 /// The lines that come in, as they were when asked; `true` is a line that is asserted. An adapter without one of these
 /// pins may report anything for it, usually `false`.
 @derive(Copy, Eq, Show)
@@ -30,23 +15,6 @@ pub struct InputLines {
     pub ri: bool
 }
 
-/// The lines in the bits that `TIOCMGET` gives.
-priv fn input_lines_of(bits: u32) -> InputLines {
-    InputLines {
-        cts: bits & TIOCM_CTS != 0,
-        dsr: bits & TIOCM_DSR != 0,
-        dcd: bits & TIOCM_CAR != 0,
-        ri: bits & TIOCM_RNG != 0,
-    }
-}
-
-/// `bits` as the `int` that the kernel reads.
-priv fn int_of(bits: u32) -> [u8; 4] {
-    let octets: [u8; 4] = [0; 4]
-    put_u32(mut octets, 0, bits)
-    octets
-}
-
 /// The lines that go out.
 @derive(Copy)
 priv enum Line {
@@ -54,22 +22,14 @@ priv enum Line {
     Dtr,
 }
 
-/// The request and the octets of its `int` that assert (`on`) or release `line`.
-priv fn line_request(line: Line, on: bool) -> (u64, [u8; 4]) {
-    let bit = match line { .Rts => TIOCM_RTS, .Dtr => TIOCM_DTR }
-    (if on { TIOCMBIS } else { TIOCMBIC }, int_of(bit))
-}
-
-/// The error of a call on the control lines of an open port. Linux answers ENOTTY or EINVAL when the driver has no
-/// function for it; a port that has hung up answers EIO, which stays `Disconnected`.
-priv fn line_error(code: i32) -> Error {
-    if code == ENOTTY || code == EINVAL || code == EOPNOTSUPP { .Unsupported } else { error_in_use(code) }
-}
-
 /// Asserts (`on`) or releases RTS, and leaves DTR as it is. An adapter without this pin may accept the call and do
 /// nothing. When a port is opened, see `set_dtr` for what happens to this line; in the RS-485 mode, see `set_rs485`.
 pub fn Port.set_rts(mut port: Port, on: bool) needs { System } fails { Error } {
-    set_line(port.fd, .Rts, on)?
+    if std.os.target() is .Windows {
+        windows_set_line(mut port, .Rts, on)?
+    } else {
+        linux_set_line(mut port, .Rts, on)?
+    }
 }
 
 /// Asserts (`on`) or releases DTR, and leaves RTS as it is. An adapter without this pin may accept the call and do
@@ -80,21 +40,14 @@ pub fn Port.set_rts(mut port: Port, on: bool) needs { System } fails { Error } {
 /// turns HUPCL off when it sets a port, so `close` does not lower the two lines on purpose: they stay as set, unless
 /// the driver or adapter does otherwise.
 pub fn Port.set_dtr(mut port: Port, on: bool) needs { System } fails { Error } {
-    set_line(port.fd, .Dtr, on)?
-}
-
-priv fn set_line(fd: i32, line: Line, on: bool) needs { System } fails { Error } {
-    let (request, bits) = line_request(line, on)
-    try {
-        let _ = System.ioctl_octets(fd, request, mut bits)?
-    } catch { std.os.Errno { code } => fail line_error(code) }
+    if std.os.target() is .Windows {
+        windows_set_line(mut port, .Dtr, on)?
+    } else {
+        linux_set_line(mut port, .Dtr, on)?
+    }
 }
 
 /// Reads CTS, DSR, DCD and RI.
 pub fn Port.input_lines(port: Port) -> InputLines needs { System } fails { Error } {
-    let octets: [u8; 4] = [0; 4]
-    try {
-        let _ = System.ioctl_octets(port.fd, TIOCMGET, mut octets)?
-    } catch { std.os.Errno { code } => fail line_error(code) }
-    input_lines_of(u32_at(octets, 0))
+    if std.os.target() is .Windows { windows_input_lines(port)? } else { linux_input_lines(port)? }
 }

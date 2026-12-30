@@ -1,0 +1,40 @@
+/// What `Port` asks of Windows: not written yet, each call fails with `Error.Unsupported`.
+namespace serial
+
+priv fn windows_open(path: str, settings: Settings) -> Port needs { System } fails { Error } {
+    fail .Unsupported
+}
+
+priv fn windows_change(mut port: Port, settings: Settings) needs { System } fails { Error } {
+    fail .Unsupported
+}
+
+priv fn windows_read_before(mut port: Port, mut into: std.bytes.Bytes, deadline: u64) -> u64
+    needs { System } fails { Error } {
+    fail .Unsupported
+}
+
+priv fn windows_write_now(mut port: Port, octets: [u8]) -> u64 needs { System } fails { Error } {
+    fail .Unsupported
+}
+
+priv fn windows_wait_room(mut port: Port, deadline: u64) fails { Error } {
+    fail .Unsupported
+}
+
+priv fn windows_drain(mut port: Port) needs { System } fails { Error } {
+    fail .Unsupported
+}
+
+priv fn windows_discard_input(mut port: Port) needs { System } fails { Error } {
+    fail .Unsupported
+}
+
+priv fn windows_discard_output(mut port: Port) needs { System } fails { Error } {
+    fail .Unsupported
+}
+
+/// No port can be opened on Windows yet, so there is none to close.
+priv fn windows_close(move port: Port) needs { System } {
+    let Port { .. } = move port
+}

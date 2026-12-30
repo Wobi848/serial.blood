@@ -9,6 +9,7 @@ priv fn written(flags: u8, before: u8, after: u8) -> [u8; 32] {
     octets
 }
 
+@target(os: "linux")
 test "each part of the mode has its own flag" {
     assert rs485_octets(.None) == written(0x00, 0, 0)
     let bare = Rs485 { rts_on_send: false }
@@ -19,6 +20,7 @@ test "each part of the mode has its own flag" {
     assert rs485_octets(.Some(Rs485 { rts_after_send: true, receive_own: true })) == written(0x17, 0, 0)
 }
 
+@target(os: "linux")
 test "the delays are two little-endian numbers after the flags" {
     let mode = Rs485 { delay_before_send_ms: 0x0403_0201, delay_after_send_ms: 0x0807_0605 }
     let octets = rs485_octets(.Some(mode))
@@ -26,6 +28,7 @@ test "the delays are two little-endian numbers after the flags" {
     assert octets[12..32] == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 }
 
+@target(os: "linux")
 test "the mode is read back from its octets" {
     assert rs485_of(written(0x00, 0, 0)) == .None
     // Without the flag ENABLED the mode is off, whatever else is set.
@@ -38,6 +41,7 @@ test "the mode is read back from its octets" {
     assert rs485_of(written(0x23, 0, 0)) == .Some(Rs485 {})
 }
 
+@target(os: "linux")
 test "a driver that took something else is noticed" {
     let mode = Rs485 { delay_before_send_ms: 5, delay_after_send_ms: 6 }
     assert rs485_taken(.Some(mode), written(0x03, 5, 6))
@@ -50,12 +54,14 @@ test "a driver that took something else is noticed" {
     assert rs485_taken(.Some(mode), written(0x23, 5, 6))
 }
 
+@target(os: "linux")
 test "turning the mode off asks only that it is off" {
     assert rs485_taken(.None, written(0x00, 0, 0))
     assert rs485_taken(.None, written(0x22, 5, 6))
     assert !rs485_taken(.None, written(0x01, 0, 0))
 }
 
+@target(os: "linux")
 test "a driver that rejects the mode refuses it, one without it is Unsupported" {
     // EINVAL, ENOTTY, EOPNOTSUPP and EIO.
     assert rs485_set_error(22) == .Refused { setting: .Rs485 }
@@ -63,11 +69,13 @@ test "a driver that rejects the mode refuses it, one without it is Unsupported" 
     assert rs485_set_error(5) == .Disconnected
 }
 
+@target(os: "linux")
 test "the requests are those of the kernel" {
     assert TIOCGRS485 == 0x542E
     assert TIOCSRS485 == 0x542F
 }
 
+@target(os: "linux")
 test "a pseudo-terminal has no RS-485 mode" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -80,6 +88,7 @@ test "a pseudo-terminal has no RS-485 mode" {
     }
 }
 
+@target(os: "linux")
 test "the RS-485 mode of a port whose other end closed is Disconnected" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -137,6 +146,7 @@ priv layer FakeDriver(state: view Driver): Rs485Calls {
 
 priv const WANTED: Rs485 = Rs485 { delay_before_send_ms: 5, delay_after_send_ms: 6, receive_own: true }
 
+@target(os: "linux")
 test "a driver that takes the mode reports it back, and .None turns it off" {
     let state = driver(0, 0x37, 100, false)
     provide { FakeDriver(state) } {
@@ -149,6 +159,7 @@ test "a driver that takes the mode reports it back, and .None turns it off" {
     }
 }
 
+@target(os: "linux")
 test "turning the mode on keeps the bus termination and no other unnamed flag" {
     // Termination and every bit above it that the kernel names, and the highest one.
     let state = driver(0x8000_01E8, 0xFFFF_FFFF, 100, false)
@@ -167,6 +178,7 @@ priv fn refused_by(can: u32, longest: u32, writes_back: bool) -> bool {
     }
 }
 
+@target(os: "linux")
 test "a flag or a delay that the driver corrects in silence is Refused" {
     // Whether or not the corrected mode comes back in the octets of the setting: only reading it again tells.
     for writes_back in [true, false] {
@@ -178,6 +190,7 @@ test "a flag or a delay that the driver corrects in silence is Refused" {
     }
 }
 
+@target(os: "linux")
 test "a driver that answers EINVAL to the setting refuses it" {
     let state = driver(0, 0x37, 100, true)
     provide { FakeDriver(state) } {

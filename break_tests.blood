@@ -1,10 +1,12 @@
 namespace serial
 
+@target(os: "linux")
 test "a break is started and ended by its own request" {
     assert break_request(true) == 0x5427
     assert break_request(false) == 0x5428
 }
 
+@target(os: "linux")
 test "a pseudo-terminal accepts a break and sends nothing for it" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -23,6 +25,7 @@ test "a pseudo-terminal accepts a break and sends nothing for it" {
     }
 }
 
+@target(os: "linux")
 test "a break on a port whose other end closed is Disconnected" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?

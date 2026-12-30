@@ -1,0 +1,28 @@
+/// The waiting octets as Linux counts them.
+namespace serial
+
+/// The same request as `FIONREAD`.
+priv const TIOCINQ: u64 = 0x541B
+priv const TIOCOUTQ: u64 = 0x5411
+
+/// The number in the `int` that the kernel filled; 0 for a negative one.
+priv fn waiting_of(octets: [u8]) -> u64 {
+    let number = u32_at(octets, 0)
+    if number > 0x7fff_ffff { 0 } else { number.to_u64() }
+}
+
+priv fn waiting(fd: i32, request: u64) -> u64 needs { System } fails { Error } {
+    let octets: [u8; 4] = [0; 4]
+    try {
+        let _ = System.ioctl_octets(fd, request, mut octets)?
+    } catch { std.os.Errno { code } => fail line_error(code) }
+    waiting_of(octets)
+}
+
+priv fn linux_input_waiting(port: Port) -> u64 needs { System } fails { Error } {
+    waiting(port.fd, TIOCINQ)?
+}
+
+priv fn linux_output_waiting(port: Port) -> u64 needs { System } fails { Error } {
+    waiting(port.fd, TIOCOUTQ)?
+}

@@ -1,0 +1,19 @@
+/// A break as Linux sends it.
+namespace serial
+
+priv const TIOCSBRK: u64 = 0x5427
+priv const TIOCCBRK: u64 = 0x5428
+
+/// The request that starts (`on`) or ends a break.
+priv fn break_request(on: bool) -> u64 {
+    if on { TIOCSBRK } else { TIOCCBRK }
+}
+
+priv fn linux_set_break(mut port: Port, on: bool) needs { System } fails { Error } {
+    loop {
+        try {
+            let _ = System.ioctl_number(port.fd, break_request(on), 0)?
+            return
+        } catch { std.os.Errno { code } => if code != EINTR { fail line_error(code) } }
+    }
+}

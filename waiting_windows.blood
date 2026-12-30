@@ -1,0 +1,10 @@
+/// The waiting octets on Windows: not written yet.
+namespace serial
+
+priv fn windows_input_waiting(port: Port) -> u64 needs { System } fails { Error } {
+    fail .Unsupported
+}
+
+priv fn windows_output_waiting(port: Port) -> u64 needs { System } fails { Error } {
+    fail .Unsupported
+}

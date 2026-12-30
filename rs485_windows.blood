@@ -1,0 +1,10 @@
+/// The RS-485 mode on Windows: not written yet.
+namespace serial
+
+priv fn windows_set_rs485(mut port: Port, mode: Option<Rs485>) needs { System } fails { Error } {
+    fail .Unsupported
+}
+
+priv fn windows_rs485(port: Port) -> Option<Rs485> needs { System } fails { Error } {
+    fail .Unsupported
+}

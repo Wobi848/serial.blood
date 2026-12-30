@@ -16,6 +16,7 @@ priv fn every_octet() -> Vec<u8> {
     octets
 }
 
+@target(os: "linux")
 test "all 256 octet values pass unchanged in both directions" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -32,6 +33,7 @@ test "all 256 octet values pass unchanged in both directions" {
     }
 }
 
+@target(os: "linux")
 test "read returns 0 after its time and not much later" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -48,6 +50,7 @@ test "read returns 0 after its time and not much later" {
     }
 }
 
+@target(os: "linux")
 test "read appends what arrived, piece by piece" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -63,6 +66,7 @@ test "read appends what arrived, piece by piece" {
     }
 }
 
+@target(os: "linux")
 test "what arrived before the open or a discard_input is thrown away" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -72,7 +76,7 @@ test "what arrived before the open or a discard_input is thrown away" {
         let into = std.bytes.Bytes.new()
         assert port.read(mut into, QUIET_NS)? == 0
         send_to(pty, std.bytes.of_str("unwanted"))?
-        assert wait_until(mut port.readable, deadline_after(SECOND))?
+        assert wait_until(mut port.queues[READABLE], deadline_after(SECOND))?
         port.discard_input()?
         assert port.read(mut into, QUIET_NS)? == 0
         send_to(pty, std.bytes.of_str("wanted"))?
@@ -82,6 +86,7 @@ test "what arrived before the open or a discard_input is thrown away" {
 }
 
 @timeout(ms: 20000)
+@target(os: "linux")
 test "write gives up when nobody reads, and says how much was taken" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -100,6 +105,7 @@ test "write gives up when nobody reads, and says how much was taken" {
     }
 }
 
+@target(os: "linux")
 test "discard_output asks the driver to throw away what it has not sent" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -134,6 +140,7 @@ priv layer SlowReader(master: i32): std.sys.Poll needs { std.sys.Poll, std.sys.C
 }
 
 @timeout(ms: 20000)
+@target(os: "linux")
 test "write goes on as long as the other end takes something within the time" {
     provide { System, std.sys.Clock.Live, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -148,6 +155,7 @@ test "write goes on as long as the other end takes something within the time" {
     }
 }
 
+@target(os: "linux")
 test "the other end closing gives Disconnected" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -165,6 +173,7 @@ test "the other end closing gives Disconnected" {
 }
 
 @timeout(ms: 20000)
+@target(os: "linux")
 test "a port opened here can be handed to another thread" {
     provide { System, std.sys.Poll.Live, std.tasks.PoolTasks } {
         let pty = make_pty()?
@@ -204,6 +213,7 @@ priv layer NeverWritable(master: i32): std.sys.Poll needs { std.sys.Poll, std.sy
 }
 
 @timeout(ms: 20000)
+@target(os: "linux")
 test "write goes on while the line takes octets, also when it is never reported writable" {
     provide { System, std.sys.Clock.Live, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -224,6 +234,7 @@ priv layer HangsUp(master: i32): std.sys.Poll needs { std.sys.Poll, System } {
     ..
 }
 
+@target(os: "linux")
 test "the other end closing during a wait gives Disconnected in read and write" {
     provide { System, std.sys.Poll.Live } {
         let reading = make_pty()?
@@ -254,6 +265,7 @@ priv layer Signals: std.sys.Poll needs { std.sys.Poll, std.sys.Clock } {
 }
 
 @timeout(ms: 20000)
+@target(os: "linux")
 test "signals during a wait neither end it early nor start its time again" {
     provide { System, std.sys.Clock.Live, std.sys.Poll.Live, Signals } {
         let pty = make_pty()?
@@ -273,94 +285,8 @@ test "signals during a wait neither end it early nor start its time again" {
     }
 }
 
-priv const XON: u8 = 0x11
-priv const XOFF: u8 = 0x13
-priv const XON_XOFF: Settings = Settings { baud: 115200, flow: .XonXoff }
-
-/// Sends 0x13 and waits until the line has taken it: the octet behind it arrives as data.
-priv fn stop_port(pty: Pty, mut port: Port) needs { System, std.sys.Poll } fails { Error, std.os.Errno } {
-    send_to(pty, [XOFF, 0x21])?
-    assert read_count(mut port, 1)?.view_of() == [0x21]
-}
-
-/// The other end says 0x11 when a call first starts to wait.
-priv layer GoesOn(master: i32): std.sys.Poll needs { std.sys.Poll, System } {
-    fn wait(mut p: std.sys.Poller, mut out: std.Vec<std.sys.PollEvent>, timeout_ns: std.Option<u64>) -> u64 fails { std.sys.IoError } {
-        let octets: [u8; 1] = [XON]
-        let _ = System.write(master, octets) ?? 0
-        std.sys.Poll.wait(mut p, mut out, timeout_ns)?
-    }
-    ..
-}
-
-// A pseudo-terminal shows what the kernel does itself with 0x13 and 0x11 that arrive. It does not show that 0x13 is
-// sent when input piles up, which is the driver's part, nor anything about the wires RTS and CTS.
-
-test "with XonXoff 0x13 stops a write and 0x11 lets it go on" {
-    provide { System, std.sys.Poll.Live } {
-        let pty = make_pty()?
-        let port = open(pty.path, XON_XOFF)?
-        defer port.close()
-        stop_port(pty, mut port)?
-        let result = try { port.write(std.bytes.of_str("held"), QUIET_NS)? }
-        assert result == .Err(Error.WriteTimeout { written: 0 })
-        assert receive_from(pty, 1, QUIET_NS)?.len() == 0
-        provide { GoesOn(pty.master) } { port.write(std.bytes.of_str("held"), 10 * SECOND)? }
-        assert receive_from(pty, 4, QUIET_NS)?.to_str()? == "held"
-        hang_up(pty)
-    }
-}
-
-test "with XonXoff 0x11 and 0x13 are taken out of what arrives, and written ones go out" {
-    provide { System, std.sys.Poll.Live } {
-        let pty = make_pty()?
-        let port = open(pty.path, XON_XOFF)?
-        defer port.close()
-        let octets = every_octet()
-        let data: Vec<u8> = []
-        for value in 0..256 {
-            if value != 0x11 && value != 0x13 { data.push(value.to_u8()) }
-        }
-        // 0x13 comes after 0x11 here, so it is 0x11 once more that lets the port write again.
-        send_to(pty, octets)?
-        send_to(pty, [XON, 0x21])?
-        data.push(0x21)
-        assert read_count(mut port, 255)?.view_of() == data.view_of()
-        port.write(octets, SECOND)?
-        assert receive_from(pty, 256, QUIET_NS)?.view_of() == octets.view_of()
-        hang_up(pty)
-    }
-}
-
-test "without flow control 0x13 and 0x11 are data and stop nothing" {
-    provide { System, std.sys.Poll.Live } {
-        let pty = make_pty()?
-        let port = open(pty.path, LINE)?
-        defer port.close()
-        send_to(pty, [XOFF])?
-        assert read_count(mut port, 1)?.view_of() == [XOFF]
-        port.write(std.bytes.of_str("on"), SECOND)?
-        assert receive_from(pty, 2, QUIET_NS)?.to_str()? == "on"
-        send_to(pty, [XON])?
-        assert read_count(mut port, 1)?.view_of() == [XON]
-        hang_up(pty)
-    }
-}
-
-test "a change to no flow control lets a stopped line go on" {
-    provide { System, std.sys.Poll.Live } {
-        let pty = make_pty()?
-        let port = open(pty.path, XON_XOFF)?
-        defer port.close()
-        stop_port(pty, mut port)?
-        port.change(LINE)?
-        port.write(std.bytes.of_str("free"), SECOND)?
-        assert receive_from(pty, 4, QUIET_NS)?.to_str()? == "free"
-        hang_up(pty)
-    }
-}
-
 // A pseudo-terminal has no parity and no frames: it shows the doubled 0xFF, not the mark of an error.
+@target(os: "linux")
 test "with marked errors a 0xFF arrives doubled and the decoder gives every octet back" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?

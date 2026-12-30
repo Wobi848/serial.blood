@@ -1,0 +1,10 @@
+/// The control lines on Windows: not written yet.
+namespace serial
+
+priv fn windows_set_line(mut port: Port, line: Line, on: bool) needs { System } fails { Error } {
+    fail .Unsupported
+}
+
+priv fn windows_input_lines(port: Port) -> InputLines needs { System } fails { Error } {
+    fail .Unsupported
+}

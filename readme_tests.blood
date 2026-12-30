@@ -56,6 +56,7 @@ priv layer Answers(master: i32): std.sys.Poll needs { std.sys.Poll, System } {
     ..
 }
 
+@target(os: "linux")
 test "the README example sends its question, returns the answer and closes the port" {
     provide { System, std.sys.Poll.Live } {
         let pty = make_pty()?
@@ -67,10 +68,12 @@ test "the README example sends its question, returns the answer and closes the p
     }
 }
 
+@target(os: "linux")
 test "the README prints no port on a computer without any" {
     provide { std.sys.MemFs, std.sys.SystemStdio } { print_ports()? }
 }
 
+@target(os: "linux")
 test "the README has advice for a port that is not there" {
     provide { System, std.sys.Poll.Live } {
         let result = try { ask("/dev/serial-blood-none", std.bytes.of_str("x"))? }
