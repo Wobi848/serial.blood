@@ -125,7 +125,7 @@ other:
   that were not plugged in.
 - `port_tool pair` passed all steps: 1200, 9600, 19200, 38400, 76800 and 115200 baud 8N1, and 8E1, 8O1, 8N2 and 7E1 at
   38400, 384 or 1536 octets each way, no error.
-- From 9600 baud up the time on the line was within 5 ms of the computed one: the pieces of `write` leave no gaps that
+- From 9600 baud up the time on the line was within 6 ms of the computed one: the pieces of `write` leave no gaps that
   add up to more.
 - A wrong parity arrived unchanged (255 of 255) and was not reported.
 - 10000 octets at 38400 baud without error; `write` came back after 2584.5 ms of 2604.2 computed.

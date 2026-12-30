@@ -16,7 +16,8 @@ CH343 and a CH340, both with WCH's drivers, joined to each other; what that show
 - On Windows `LineErrors.Marked` and `hang_up_on_close` are `Refused`, the RS-485 mode is `Unsupported`, and so is
   `set_rts` while the flow control is `RtsCts`. A driver that refuses the settings as a whole gives `System` with code
   87, and code 31 while setting a port is `System { code: 31 }`.
-- On Windows "access denied" at open is `InUse`, so `Denied` is not given there.
+- On Windows "access denied" at open is `InUse`, so `open` does not give `Denied` there; `list_ports` can, for the
+  same code 5.
 - On Windows the port is opened with DTR and RTS asserted, and `Port.change` asks for a released DTR or RTS to stay
   released (not tried on adapters).
 - On Windows `write` comes back only when nearly everything has been sent, so a very short `timeout_ns` can fail there.

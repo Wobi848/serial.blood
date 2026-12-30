@@ -220,16 +220,7 @@ priv fn closed_waiting(first: str, second: str, discard: bool) -> Finding
     blame(first, move discarded)?
     // What the adapter held already, or what the driver would not drop, must not reach the next step.
     blame(second, try clear(mut b))?
-    let outcome: Option<str> = if closes_in_time(taken_ns, computed_ns) && waited_in_write(write_ns, computed_ns) {
-        // As on Windows: `close` then has little left to wait for, with or without `discard_output`.
-        .Some("write had waited for the line")
-    } else if discard {
-        after_discard(taken_ns, computed_ns)
-    } else if closes_in_time(taken_ns, computed_ns) {
-        .Some("")
-    } else {
-        .None
-    }
+    let outcome = close_outcome(discard, taken_ns, write_ns, computed_ns)
     let passed = outcome.is_some()
     let verdict = match outcome { .Some(said) => if said == "" { "" } else { ": $said" }, .None => ": close hangs" }
     Finding {

@@ -4,8 +4,8 @@ Serial ports for [Blood](https://github.com/anomalyco/blood), in Blood alone: no
 The speed is a number, so 76800 or 250000 baud work if the adapter can make them.
 
 **State: pre-alpha, Linux and Windows, built with Blood 0.0.26.** Tested on x86-64 with WCH CH343 and CH340 RS-485
-adapters up to 115200 baud. Not tested: arm64, FTDI, CP210x, faster speeds, a long line, RS-485 mode, control lines on
-wires. Windows and `list_ports` are newer than the tag v0.2.0 below. What is new: [CHANGELOG.md](CHANGELOG.md).
+adapters up to 115200 baud. Not tested: arm64, other adapters and drivers (FTDI, CP210x), faster speeds, a long line,
+RS-485 mode, control lines on wires. Windows and `list_ports` are newer than v0.2.0 below: [CHANGELOG.md](CHANGELOG.md).
 
 ## Add it to a package
 
@@ -58,7 +58,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
 - `set_rts`, `set_dtr`, `input_lines` (CTS, DSR, DCD, RI); opening a port raises DTR and RTS.
 - `input_waiting` (Linux counts at most 4095), `output_waiting` (what the driver says is still to send).
 - `set_break(true)` holds the line until `set_break(false)`. `drain` first: a break may destroy octets on their way.
-- `set_rs485(.Some(serial.Rs485 {}))`, `rs485`: Linux's RS-485 mode. It stays on after `close`, and blocks `set_rts`.
+- `set_rs485(.Some(serial.Rs485 {}))`, `rs485`: Linux's RS-485 mode. Stays on after `close`; while on, `set_rts`, `set_dtr` do nothing.
 
 ## List the ports
 
@@ -77,11 +77,10 @@ fn print_ports() needs { serial.System, std.sys.Fs, std.sys.Stdio } fails { seri
 ## port_tool and Windows
 
 [examples/port_tool](examples/port_tool): `list`, `lines PORT` (switches RTS and DTR), `listen`, `loop` (TX joined to
-RX) and `pair PORT_A PORT_B` (two adapters, A to A, B to B). `loop` and `pair` **send**: not on a plant, nor `lines`.
-On Windows a `path` is a COM port such as `COM3`. `.Marked` and `hang_up_on_close` are `Refused`, the RS-485 mode is
-`Unsupported`, as is `set_rts` with `.RtsCts`. `write` returns only when nearly all is sent: give it at least the time
-the octets take. A port in use and a missing right are both `InUse`. Not tried: unplugging, flow
-control, breaks, inputs.
+RX) and `pair PORT_A PORT_B` (two joined adapters). `loop` and `pair` **send**: not on a plant, nor `lines`. On Windows
+a `path` is a COM port such as `COM3`. `.Marked` and `hang_up_on_close` are `Refused`, the RS-485 mode is `Unsupported`,
+as is `set_rts` with `.RtsCts`. `write` returns only when nearly all is sent: give it the time the octets take and a
+margin. A port in use and a missing right are both `InUse`. Untried: unplugging, flow control, breaks, inputs.
 
 ## Errors
 
@@ -106,6 +105,7 @@ fn advice(error: serial.Error) -> str {
 - **Denied** (Linux): `sudo usermod -aG dialout "$USER"` (`uucp` on some distributions), then log in again.
 - **InUse** (Linux): a program with neither a lock nor `TIOCEXCL` is not noticed if it came first; root is not kept out.
 - **Unsupported** is not certain: some drivers accept a call and do nothing. **Refused:** settings are read back, speed ±2 %.
+  After a failed `change` or `set_rs485` set them again.
 
 ## Limits
 

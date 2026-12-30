@@ -99,8 +99,9 @@ pub linear struct Port {
 ///
 /// On Windows `path` is a COM port such as `COM3` or `\\.\COM12`; other text is `NotSerial` and no file is opened.
 /// `Marked` and `hang_up_on_close` are `Refused`. A driver that refuses the settings as a whole gives `System` with
-/// code 87 (or, as is said of some, 31), which does not say which one it did not like. With flow control the limits `XonLim` 2048 and `XoffLim`
-/// 512 are asked for, which were not tried: a driver that cannot do them would show in this way.
+/// code 87 (or, as is said of some, 31), which does not say which one it did not like. With flow control the limits
+/// `XonLim` 2048 and `XoffLim` 512 are asked for, which were not tried: a driver that cannot do them would show in this
+/// way.
 pub fn open(path: str, settings: Settings) -> Port needs { System, std.sys.Poll } fails { Error } {
     if std.os.target() is .Windows { windows_open(path, settings)? } else { linux_open(path, settings)? }
 }
@@ -136,11 +137,11 @@ priv fn deadline_after(timeout_ns: u64) -> u64 {
 /// may still be on their way when this returns: see `drain`.
 ///
 /// On Windows the octets go out in pieces, one call each that cannot be cut short. With a CH343 and a CH340 and WCH's
-/// drivers the time on the line was within 5 ms of the computed one from 9600 baud up, so the pieces leave no gaps
+/// drivers the time on the line was within 6 ms of the computed one from 9600 baud up, so the pieces leave no gaps
 /// that add up to more; 10000 octets at 38400 baud: `write` came back after 2584.5 ms of 2604.2 computed.
 /// A call comes back only when nearly all of its piece has been sent (measured in a trial before this library: 480
-/// octets, 500 ms on the line, back after 430 ms), on Linux at once: a `timeout_ns` shorter than the time a piece (at least 16 octets) takes fails
-/// there. With `usbser` the limit counts per piece: a stop by the other end within a piece that lasts longer than what
+/// octets, 500 ms on the line, back after 430 ms), on Linux at once: a `timeout_ns` shorter than the time a piece
+/// (at least 16 octets) takes fails there. With `usbser` the limit counts per piece: a stop by the other end within a piece that lasts longer than what
 /// is left ends in `WriteTimeout`. Its `written` can then be too small: 0 and error 121 although 288 had gone out
 /// (measured in that trial), so do not write the rest again as if it had not. A CH340 reported the 288; with a driver like it
 /// `WriteTimeout` can take up to twice `timeout_ns` after the line stopped.
@@ -228,8 +229,8 @@ pub fn Port.discard_output(mut port: Port) needs { System } fails { Error } {
 /// long as the octets take on the line, or, while flow control has stopped the line, until the kernel gives up after a
 /// time of its own, usually 30 s, not one of the caller's. `output_waiting` lets a program look first. To close at
 /// once call `discard_output` first, which not every driver can do.
-/// On Windows it looks at the driver's queue for up to 30 s, throws away what is still there after that, and then
-/// flushes and closes: not tried with a stopped line.
+/// On Windows it looks at the driver's queue for up to 30 s, then either flushes and closes or, when octets are still
+/// there, throws them away and closes without a flush: not tried with a stopped line.
 pub fn Port.close(move port: Port) needs { System, std.sys.Poll } {
     if std.os.target() is .Windows { windows_close(move port) } else { linux_close(move port) }
 }
