@@ -1,0 +1,38 @@
+/// A throwaway measuring program: what `port_tool pair` does not cover, over two adapters joined to each other.
+/// It prints what it measures; judging is left to the reader.
+namespace win_check
+
+priv const USAGE: str = "usage: win_check PORT_A PORT_B  (two adapters joined to each other; it sends on both)"
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Poll, std.sys.Stdio } {
+    // Some steps listen on a thread of their own while they write.
+    provide { serial.System, std.tasks.PoolTasks } {
+        let arguments = std.os.args()
+        if arguments.len() != 2 {
+            std.sys.Stdio.eprintln(USAGE)
+            2
+        } else {
+            run(arguments[0], arguments[1])
+            0
+        }
+    }
+}
+
+priv fn run(a: str, b: str) needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } {
+    let start = std.perf.now_ns()
+    say("win_check: A = $a, B = $b")
+    step_second_open(a)
+    step_formats(a, b)
+    step_refused(a, b)
+    step_read_limits(a, b)
+    step_write_limits(a, b)
+    step_waiting(a, b)
+    // The steps that can leave a line stopped or in a break come after the plain ones.
+    step_xonxoff(a, b)
+    step_rtscts(a, b)
+    step_break(a, b)
+    step_change(a, b)
+    step_gaps(a, b)
+    step_again(a, b)
+    say("done after ${ms(std.perf.now_ns() - start)}")
+}

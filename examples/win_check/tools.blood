@@ -1,0 +1,152 @@
+/// What every step uses: printing, octets, reading with a limit.
+namespace win_check
+
+const MS: u64 = 1_000_000
+
+/// Prints one line.
+fn say(line: str) needs { std.sys.Stdio } {
+    let text = line.clone()
+    text.push("\n")
+    try { std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())? } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("A line could not be written.")
+    }
+}
+
+fn failed(name: str, error: serial.Error) needs { std.sys.Stdio } {
+    say("$name: ERROR $error")
+}
+
+/// Nanoseconds as milliseconds with three decimals.
+fn ms(ns: u64) -> str {
+    let micros = ns / 1_000
+    let fraction = micros % 1_000
+    let zeros = if fraction < 10 { "00" } else if fraction < 100 { "0" } else { "" }
+    "${micros / 1_000}.$zeros$fraction ms"
+}
+
+fn outcome(move result: Result<(), serial.Error>) -> str {
+    match move result {
+        .Ok(_) => "ok",
+        .Err(error) => "$error",
+    }
+}
+
+fn pause(millis: i64) needs { std.tasks.Tasks } {
+    try { std.tasks.sleep(std.time.millis(millis))? } catch { std.tasks.Cancelled { .. } => say_nothing() }
+}
+
+/// Nothing cancels these steps.
+priv fn say_nothing() {}
+
+/// `count` octets 0, 1, 2 and so on, each masked with `mask`.
+fn counting(count: u64, mask: u8) -> Vec<u8> {
+    let octets: Vec<u8> = []
+    for i in 0..count { octets.push((i % 256).to_u8() & mask) }
+    octets
+}
+
+/// How many octets of `got` are the one sent at the same place.
+fn matching(sent: [u8], got: [u8]) -> u64 {
+    let same: u64 = 0
+    for i in 0..std.num.min(sent.len, got.len) {
+        if sent[i] == got[i] { same += 1 }
+    }
+    same
+}
+
+fn compared(sent: [u8], got: [u8]) -> str {
+    "sent ${sent.len}, received ${got.len}, right in place ${matching(sent, got)}"
+}
+
+/// The first 16 octets in decimal.
+fn first_octets(got: [u8]) -> str {
+    let text = "["
+    for i in 0..std.num.min(got.len, 16) {
+        if i > 0 { text.push(" ") }
+        text.push("${got[i]}")
+    }
+    text.push(if got.len > 16 { " ...]" } else { "]" })
+    text
+}
+
+/// Reads until the line has been quiet for 50 ms (at most 2 s) and throws it away.
+fn clear(mut port: serial.Port) needs { serial.System, std.sys.Poll } fails { serial.Error } {
+    let waste = std.bytes.Bytes.new()
+    let start = std.perf.now_ns()
+    while port.read(mut waste, 50 * MS)? > 0 && std.perf.now_ns() - start < 2_000 * MS { waste.clear() }
+    port.discard_input()?
+}
+
+/// Appends to `into` until it holds `expected` octets, nothing came for `quiet_ms`, or `total_ms` passed.
+fn take(mut port: serial.Port, mut into: std.bytes.Bytes, expected: u64, quiet_ms: u64, total_ms: u64)
+    needs { serial.System, std.sys.Poll } fails { serial.Error }
+{
+    let start = std.perf.now_ns()
+    while into.len() < expected && std.perf.now_ns() - start < total_ms * MS {
+        if port.read(mut into, quiet_ms * MS)? == 0 { break }
+    }
+}
+
+/// What came at the listening end, and how.
+struct Heard {
+    got: std.bytes.Bytes
+    pieces: u64
+    /// From the start of listening to the first piece.
+    first_ns: u64
+    /// The longest time between two pieces.
+    max_gap_ns: u64
+}
+
+/// Opens `path`, says on `ready` that it listens, and listens for `expected` octets; gives up 1.5 s without a first
+/// one, 300 ms without a further one, or after 10 s. The times are those at which `read` returned: they are seen
+/// through the receiving driver and adapter, which may hold octets back and hand them on together, so they are not
+/// the gaps on the wire.
+fn hear(path: str, settings: serial.Settings, expected: u64, ready: std.sync.Channel<bool>) -> Heard
+    needs { serial.System, std.sys.Poll } fails { serial.Error }
+{
+    // Also when the port cannot be opened the writer must not wait for ever.
+    errdefer { let _ = ready.send(false) }
+    let port = serial.open(path, settings)?
+    defer port.close()
+    clear(mut port)?
+    let _ = ready.send(true)
+    let got = std.bytes.Bytes.new()
+    let pieces: u64 = 0
+    let first_ns: u64 = 0
+    let max_gap_ns: u64 = 0
+    let start = std.perf.now_ns()
+    let last = start
+    while got.len() < expected && std.perf.now_ns() - start < 10_000 * MS {
+        let limit = if pieces == 0 { 1_500 * MS } else { 300 * MS }
+        if port.read(mut got, limit)? == 0 { break }
+        let now = std.perf.now_ns()
+        if pieces == 0 { first_ns = now - start } else { max_gap_ns = std.num.max(max_gap_ns, now - last) }
+        last = now
+        pieces += 1
+    }
+    Heard { got, pieces, first_ns, max_gap_ns }
+}
+
+/// One `write` while the port at `to_path` listens on a thread of its own. Prints what the write and the listener saw.
+fn write_and_hear(name: str, mut from: serial.Port, to_path: str, octets: [u8], limit_ns: u64)
+    needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
+{
+    let settings = from.settings()
+    let expected = octets.len
+    let ready: std.sync.Channel<bool> = std.sync.Channel.new(1)
+    defer ready.close_drain() { move _ => () }
+    scope {
+        let listener = fork { try { hear(to_path, settings, expected, ready)? } }
+        let listening = ready.recv() ?? false
+        let start = std.perf.now_ns()
+        let written: Result<(), serial.Error> = if listening { try from.write(octets, limit_ns) } else { .Ok(()) }
+        let write_ns = std.perf.now_ns() - start
+        if listening { say("$name: write ${outcome(move written)} after ${ms(write_ns)}") }
+        match move listener.join_ok() {
+            .Ok(heard) => {
+                say("$name: ${compared(octets, heard.got.view_of())}; ${heard.pieces} pieces, first after ${ms(heard.first_ns)}, largest gap ${ms(heard.max_gap_ns)}")
+            }
+            .Err(error) => failed(name, error),
+        }
+    }
+}

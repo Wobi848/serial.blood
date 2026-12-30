@@ -1,0 +1,78 @@
+/// A break, and a change of an open port.
+namespace win_check
+
+priv fn send_break(from_path: str, to_path: str, way: str)
+    needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } fails { serial.Error }
+{
+    let settings = serial.Settings { baud: 9600 }
+    let to = serial.open(to_path, settings)?
+    defer to.close()
+    let from = serial.open(from_path, settings)?
+    defer from.close()
+    clear(mut to)?
+    let start = std.perf.now_ns()
+    let on: Result<(), serial.Error> = try from.set_break(true)
+    let on_ns = std.perf.now_ns() - start
+    pause(100)
+    let middle = std.perf.now_ns()
+    let off: Result<(), serial.Error> = try from.set_break(false)
+    let off_ns = std.perf.now_ns() - middle
+    say("9 $way: set_break(true) ${outcome(move on)} in ${ms(on_ns)}, set_break(false) ${outcome(move off)} in ${ms(off_ns)}")
+    let got = std.bytes.Bytes.new()
+    take(mut to, mut got, 4096, 200, 1_000)?
+    say("9 $way: the break arrived as ${got.len()} octets ${first_octets(got.view_of())}")
+    clear(mut to)?
+    let octets = counting(64, 0xFF)
+    from.write(octets.view_of(), 1_000 * MS)?
+    let after = std.bytes.Bytes.new()
+    take(mut to, mut after, 64, 200, 1_000)?
+    say("9 $way: message after the break: ${compared(octets.view_of(), after.view_of())}")
+}
+
+fn step_break(a: str, b: str) needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } {
+    try { send_break(a, b, "A to B")? } catch { error => failed("9 A to B", error) }
+    try { send_break(b, a, "B to A")? } catch { error => failed("9 B to A", error) }
+}
+
+/// Releases or asserts RTS and DTR and says what each call gave.
+priv fn set_both(mut port: serial.Port, name: str, on: bool) needs { serial.System, std.sys.Stdio } {
+    let rts: Result<(), serial.Error> = try port.set_rts(on)
+    let dtr: Result<(), serial.Error> = try port.set_dtr(on)
+    say("10 $name: set_rts($on) ${outcome(move rts)}, set_dtr($on) ${outcome(move dtr)}")
+}
+
+priv fn after_change(mut from: serial.Port, mut to: serial.Port, way: str)
+    needs { serial.System, std.sys.Poll, std.sys.Stdio } fails { serial.Error }
+{
+    clear(mut to)?
+    let octets = counting(64, 0xFF)
+    let start = std.perf.now_ns()
+    from.write(octets.view_of(), 1_000 * MS)?
+    let got = std.bytes.Bytes.new()
+    take(mut to, mut got, 64, 200, 1_000)?
+    say("10 $way at 19200: ${compared(octets.view_of(), got.view_of())} in ${ms(std.perf.now_ns() - start)}")
+}
+
+priv fn change(a_path: str, b_path: str) needs { serial.System, std.sys.Poll, std.sys.Stdio } fails { serial.Error } {
+    let a = serial.open(a_path, serial.Settings { baud: 9600 })?
+    defer a.close()
+    let b = serial.open(b_path, serial.Settings { baud: 9600 })?
+    defer b.close()
+    say("10 lines seen with both asserted: A ${lines(a)}; B ${lines(b)}")
+    set_both(mut a, "A", false)
+    set_both(mut b, "B", false)
+    let fast = serial.Settings { baud: 19200 }
+    let start = std.perf.now_ns()
+    a.change(fast)?
+    b.change(fast)?
+    say("10 change of both to 19200 took ${ms(std.perf.now_ns() - start)}")
+    say("10 lines seen with both released, after the change: A ${lines(a)}; B ${lines(b)}")
+    after_change(mut a, mut b, "A to B")?
+    after_change(mut b, mut a, "B to A")?
+    set_both(mut a, "A", true)
+    set_both(mut b, "B", true)
+}
+
+fn step_change(a: str, b: str) needs { serial.System, std.sys.Poll, std.sys.Stdio } {
+    try { change(a, b)? } catch { error => failed("10 change", error) }
+}

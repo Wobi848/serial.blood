@@ -1,0 +1,7 @@
+Package {
+    name: "win_check"
+    version: "0.2.0"
+    entry: "win_check.main"
+    // The library declares the calls of the operating system; this program only has to allow them.
+    deps: [Dep { name: "serial", source: .Path { path: "../.." }, allow_ffi: true }]
+}

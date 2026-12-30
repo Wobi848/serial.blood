@@ -124,6 +124,13 @@ jobs:
           BLOOD_CPU: x86-64
         run: blood build -o ..\..\port_tool.exe
 
+      - name: Build the measuring program
+        shell: pwsh
+        working-directory: examples/win_check
+        env:
+          BLOOD_CPU: x86-64
+        run: blood build -o ..\..\win_check.exe
+
       # reads the list of the machine and opens no port
       - name: List the ports of this machine
         shell: pwsh
@@ -132,5 +139,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: port_tool-windows
-          path: port_tool.exe
+          path: |
+            port_tool.exe
+            win_check.exe
           if-no-files-found: error

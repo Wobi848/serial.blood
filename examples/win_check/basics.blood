@@ -1,0 +1,104 @@
+/// Opening, the shapes of a character, what Windows refuses, and the limits of reading.
+namespace win_check
+
+/// Opens `path`, says what came of it, and closes it again.
+priv fn try_open(name: str, path: str, settings: serial.Settings)
+    needs { serial.System, std.sys.Poll, std.sys.Stdio }
+{
+    let start = std.perf.now_ns()
+    try {
+        let port = serial.open(path, settings)?
+        say("$name: opened after ${ms(std.perf.now_ns() - start)}")
+        port.close()
+    } catch {
+        error => say("$name: $error after ${ms(std.perf.now_ns() - start)}")
+    }
+}
+
+fn step_second_open(a: str) needs { serial.System, std.sys.Poll, std.sys.Stdio } {
+    let settings = serial.Settings { baud: 9600 }
+    try {
+        let held = serial.open(a, settings)?
+        defer held.close()
+        try_open("1 open A while open (expected InUse)", a, settings)
+    } catch {
+        error => failed("1 open A", error)
+    }
+    try_open("1 open COM4095 (expected NotFound)", "COM4095", settings)
+    try_open("1 open LPT1 (expected NotSerial)", "LPT1", settings)
+}
+
+priv fn one_format(name: str, from_path: str, to_path: str, settings: serial.Settings, octets: [u8])
+    needs { serial.System, std.sys.Poll, std.sys.Stdio } fails { serial.Error }
+{
+    let to = serial.open(to_path, settings)?
+    defer to.close()
+    let from = serial.open(from_path, settings)?
+    defer from.close()
+    clear(mut to)?
+    let start = std.perf.now_ns()
+    from.write(octets, 1_000 * MS)?
+    let got = std.bytes.Bytes.new()
+    take(mut to, mut got, octets.len, 200, 1_500)?
+    say("$name: ${compared(octets, got.view_of())} in ${ms(std.perf.now_ns() - start)}, first ${first_octets(got.view_of())}")
+}
+
+priv fn format_both(a: str, b: str, what: str, settings: serial.Settings, count: u64, mask: u8)
+    needs { serial.System, std.sys.Poll, std.sys.Stdio }
+{
+    let octets = counting(count, mask)
+    let there = "2 $what A to B"
+    try { one_format(there, a, b, settings, octets.view_of())? } catch { error => failed(there, error) }
+    let back = "2 $what B to A"
+    try { one_format(back, b, a, settings, octets.view_of())? } catch { error => failed(back, error) }
+}
+
+fn step_formats(a: str, b: str) needs { serial.System, std.sys.Poll, std.sys.Stdio } {
+    format_both(a, b, "5N1", serial.Settings { baud: 9600, data_bits: .Five }, 64, 0x1F)
+    format_both(a, b, "6N1", serial.Settings { baud: 9600, data_bits: .Six }, 64, 0x3F)
+    format_both(a, b, "7N1", serial.Settings { baud: 9600, data_bits: .Seven }, 128, 0x7F)
+    format_both(a, b, "8N1", serial.Settings { baud: 9600 }, 256, 0xFF)
+    format_both(a, b, "8M1", serial.Settings { baud: 9600, parity: .Mark }, 256, 0xFF)
+    format_both(a, b, "8S1", serial.Settings { baud: 9600, parity: .Space }, 256, 0xFF)
+}
+
+fn step_refused(a: str, b: str) needs { serial.System, std.sys.Poll, std.sys.Stdio } {
+    let marked = serial.Settings { baud: 9600, line_errors: .Marked }
+    let hang_up = serial.Settings { baud: 9600, hang_up_on_close: true }
+    try_open("3 A with LineErrors.Marked (expected Refused)", a, marked)
+    try_open("3 B with LineErrors.Marked (expected Refused)", b, marked)
+    try_open("3 A with hang_up_on_close (expected Refused)", a, hang_up)
+    try_open("3 B with hang_up_on_close (expected Refused)", b, hang_up)
+}
+
+priv fn read_limits(name: str, path: str, other: str)
+    needs { serial.System, std.sys.Poll, std.sys.Stdio } fails { serial.Error }
+{
+    // The other end is open and says nothing.
+    let quiet = serial.open(other, serial.Settings { baud: 9600 })?
+    defer quiet.close()
+    let port = serial.open(path, serial.Settings { baud: 9600 })?
+    defer port.close()
+    clear(mut port)?
+    for limit in [0u64, 1, 20, 500] {
+        let got = std.bytes.Bytes.new()
+        let start = std.perf.now_ns()
+        let count = port.read(mut got, limit * MS)?
+        say("$name limit $limit ms: $count octets after ${ms(std.perf.now_ns() - start)}")
+    }
+}
+
+fn step_read_limits(a: str, b: str) needs { serial.System, std.sys.Poll, std.sys.Stdio } {
+    try { read_limits("4 read on A", a, b)? } catch { error => failed("4 read on A", error) }
+    try { read_limits("4 read on B", b, a)? } catch { error => failed("4 read on B", error) }
+}
+
+priv fn again(a: str, b: str) needs { serial.System, std.sys.Poll, std.sys.Stdio } fails { serial.Error } {
+    let octets = counting(64, 0xFF)
+    one_format("12 open again, A to B", a, b, serial.Settings { baud: 9600 }, octets.view_of())?
+    one_format("12 open again, B to A", b, a, serial.Settings { baud: 9600 }, octets.view_of())?
+}
+
+fn step_again(a: str, b: str) needs { serial.System, std.sys.Poll, std.sys.Stdio } {
+    try { again(a, b)? } catch { error => failed("12 open again", error) }
+}

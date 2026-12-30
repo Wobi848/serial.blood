@@ -1,0 +1,82 @@
+/// The limits of writing, the counts of waiting octets, and the gaps within one write.
+namespace win_check
+
+priv fn write_limit(from_path: str, to_path: str, way: str, octets: [u8], limit_ms: u64)
+    needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } fails { serial.Error }
+{
+    let settings = serial.Settings { baud: 9600 }
+    let from = serial.open(from_path, settings)?
+    defer from.close()
+    let name = "5 $way, ${octets.len} octets, limit $limit_ms ms"
+    write_and_hear(name, mut from, to_path, octets, limit_ms * MS)
+    // A write that gave up may have left octets in the driver; `close` is not to wait for them.
+    say("$name: output_waiting afterwards ${from.output_waiting()?}")
+    from.discard_output()?
+}
+
+priv fn one_limit(from_path: str, to_path: str, way: str, octets: [u8], limit_ms: u64)
+    needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
+{
+    try { write_limit(from_path, to_path, way, octets, limit_ms)? } catch { error => failed("5 $way", error) }
+}
+
+fn step_write_limits(a: str, b: str) needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } {
+    let octets = counting(4_000, 0xFF)
+    one_limit(a, b, "A to B", octets.view_of(), 300)
+    one_limit(a, b, "A to B", octets.view_of(), 0)
+    one_limit(a, b, "A to B", octets.view_of(), 5)
+    // Half as many the other way, to keep the run short.
+    one_limit(b, a, "B to A", octets.view_of()[0..2_000], 300)
+}
+
+priv fn waiting(from_path: str, to_path: str, way: str)
+    needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } fails { serial.Error }
+{
+    let settings = serial.Settings { baud: 9600 }
+    let to = serial.open(to_path, settings)?
+    defer to.close()
+    let from = serial.open(from_path, settings)?
+    defer from.close()
+    clear(mut to)?
+    let octets = counting(200, 0xFF)
+    let start = std.perf.now_ns()
+    from.write(octets.view_of(), 1_000 * MS)?
+    let write_ns = std.perf.now_ns() - start
+    let out = from.output_waiting()?
+    say("6 $way: write of 200 took ${ms(write_ns)}, output_waiting right after it $out")
+    pause(400)
+    let before = to.input_waiting()?
+    to.discard_input()?
+    let after = to.input_waiting()?
+    say("6 $way: input_waiting $before, after discard_input $after; output_waiting now ${from.output_waiting()?}")
+}
+
+fn step_waiting(a: str, b: str) needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } {
+    try { waiting(a, b, "A to B")? } catch { error => failed("6 A to B", error) }
+    try { waiting(b, a, "B to A")? } catch { error => failed("6 B to A", error) }
+}
+
+/// The gaps are seen through the receiving driver and adapter (see `hear`): they are an upper bound of what a
+/// Modbus RTU receiver on this computer would see, not a measure of the line.
+priv fn gaps(from_path: str, to_path: str, way: str, baud: u32)
+    needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } fails { serial.Error }
+{
+    let settings = serial.Settings { baud }
+    let from = serial.open(from_path, settings)?
+    defer from.close()
+    let octets = counting(256, 0xFF)
+    write_and_hear("11 $way at $baud", mut from, to_path, octets.view_of(), 1_000 * MS)
+}
+
+priv fn one_gap(from_path: str, to_path: str, way: str, baud: u32)
+    needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
+{
+    try { gaps(from_path, to_path, way, baud)? } catch { error => failed("11 $way at $baud", error) }
+}
+
+fn step_gaps(a: str, b: str) needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } {
+    for baud in [9600u32, 115200] {
+        one_gap(a, b, "A to B", baud)
+        one_gap(b, a, "B to A", baud)
+    }
+}
