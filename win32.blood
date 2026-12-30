@@ -1,0 +1,20 @@
+/// The Windows functions that a serial port needs, declared in Blood. Handles are numbers.
+namespace wintrial
+
+@repr(transparent)
+@derive(Copy)
+pub struct Raw { priv raw: u64 }
+
+pub extern service Win {
+    fn create_file(@ptr path: [u16], access: u32, share: u32, security: Option<Raw>, creation: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
+    fn close_handle(handle: u64) -> i32 = "CloseHandle";
+    fn last_error() -> u32 = "GetLastError";
+    fn read_file(handle: u64, @ptr mut into: [u8], length: u32, mut done: u32, overlapped: Option<Raw>) -> i32 = "ReadFile";
+    fn write_file(handle: u64, @ptr octets: [u8], length: u32, mut done: u32, overlapped: Option<Raw>) -> i32 = "WriteFile";
+    fn flush(handle: u64) -> i32 = "FlushFileBuffers";
+    fn query_dos_device(@ptr name: [u16], @ptr mut into: [u16], length: u32) -> u32 = "QueryDosDeviceW";
+    fn get_comm_state(handle: u64, @ptr mut dcb: [u8]) -> i32 = "GetCommState";
+    fn set_comm_state(handle: u64, @ptr dcb: [u8]) -> i32 = "SetCommState";
+    fn set_comm_timeouts(handle: u64, @ptr timeouts: [u32]) -> i32 = "SetCommTimeouts";
+    fn purge(handle: u64, what: u32) -> i32 = "PurgeComm";
+}

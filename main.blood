@@ -1,0 +1,192 @@
+/// A trial, no product: can Blood open, set, read and write a serial port on Windows?
+/// Without arguments it lists the COM ports and opens none. With two ports it SENDS on both.
+namespace wintrial
+
+priv const INVALID: u64 = 0xFFFF_FFFF_FFFF_FFFF
+priv const MS: u64 = 1_000_000
+
+/// A Windows call that failed.
+@derive(Show)
+pub struct WinError { pub what: str, pub code: u32 }
+
+priv fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$text\n") }
+
+priv fn wide(text: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for i in 0..text.len() { out.push(text.byte(i).to_u16()) }
+    out.push(0)
+    out
+}
+
+/// COM ports by name, without opening one.
+priv fn list() needs { Win, std.sys.Stdio } {
+    let found: u64 = 0
+    for number in 1..257 {
+        let name = wide("COM$number")
+        let into: [u16; 256] = [0; 256]
+        let length = Win.query_dos_device(name.view_of(), mut into, 256)
+        if length == 0 { continue }
+        found += 1
+        let device = std.bytes.Bytes.new()
+        for i in 0..256 {
+            if into[i] == 0 { break }
+            device.push_byte((into[i] & 0x7f).to_u8())
+        }
+        say("COM$number  ${device.to_str() ?? "?"}")
+    }
+    say("$found COM ports")
+}
+
+priv fn open(name: str) -> u64 needs { Win } fails { WinError } {
+    let path = wide("\\\\.\\$name")
+    // GENERIC_READ and GENERIC_WRITE, not shared, OPEN_EXISTING.
+    let handle = Win.create_file(path.view_of(), 0xC000_0000, 0, .None, 3, 0, 0)
+    if handle == INVALID { fail WinError { what: "open", code: Win.last_error() } }
+    handle
+}
+
+priv fn u32_at(octets: [u8], at: u64) -> u32 requires at + 4 <= octets.len {
+    octets[at].to_u32() | (octets[at + 1].to_u32() << 8) | (octets[at + 2].to_u32() << 16) | (octets[at + 3].to_u32() << 24)
+}
+
+priv fn put_u32(mut octets: [u8], at: u64, value: u32) requires at + 4 <= octets.len {
+    octets[at] = (value & 0xff).to_u8()
+    octets[at + 1] = ((value >> 8) & 0xff).to_u8()
+    octets[at + 2] = ((value >> 16) & 0xff).to_u8()
+    octets[at + 3] = ((value >> 24) & 0xff).to_u8()
+}
+
+/// Sets a raw line with 8 data bits and one stop bit and returns what Windows then reports: speed, flags, bits, parity.
+priv fn set(handle: u64, baud: u32, parity: u8) -> str needs { Win } fails { WinError } {
+    // struct DCB: 28 octets. fBinary, DTR and RTS on, fParity with a parity.
+    let dcb: [u8; 28] = [0; 28]
+    put_u32(mut dcb, 0, 28)
+    put_u32(mut dcb, 4, baud)
+    put_u32(mut dcb, 8, if parity == 0 { 0x1011 } else { 0x1013 })
+    dcb[18] = 8
+    dcb[19] = parity
+    if Win.set_comm_state(handle, dcb) == 0 { fail WinError { what: "SetCommState", code: Win.last_error() } }
+    let taken: [u8; 28] = [0; 28]
+    put_u32(mut taken, 0, 28)
+    if Win.get_comm_state(handle, mut taken) == 0 { fail WinError { what: "GetCommState", code: Win.last_error() } }
+    "reads back ${u32_at(taken, 4)} baud, ${taken[18]} bits, parity ${taken[19]}, flags ${u32_at(taken, 8)}"
+}
+
+/// A read returns as soon as something is there, or with nothing after `read_ms`; a write ends after `write_ms`.
+priv fn limits(handle: u64, read_ms: u32, write_ms: u32) needs { Win } fails { WinError } {
+    let timeouts: [u32; 5] = [0xFFFF_FFFF, 0xFFFF_FFFF, read_ms, 0, write_ms]
+    if Win.set_comm_timeouts(handle, timeouts) == 0 { fail WinError { what: "SetCommTimeouts", code: Win.last_error() } }
+}
+
+priv fn write(handle: u64, octets: [u8]) -> u64 needs { Win } fails { WinError } {
+    let done: u32 = 0
+    if Win.write_file(handle, octets, octets.len.to_u32(), mut done, .None) == 0 {
+        let code = Win.last_error()
+        fail WinError { what: "WriteFile after $done octets", code }
+    }
+    done.to_u64()
+}
+
+/// Appends what arrives until `count` octets are there or nothing came for the read limit.
+priv fn read(handle: u64, count: u64, mut into: std.bytes.Bytes) -> u64 needs { Win } fails { WinError } {
+    let calls: u64 = 0
+    while into.len() < count {
+        let part: [u8; 512] = [0; 512]
+        let done: u32 = 0
+        if Win.read_file(handle, mut part, 512, mut done, .None) == 0 { fail WinError { what: "ReadFile", code: Win.last_error() } }
+        calls += 1
+        if done == 0 { break }
+        for i in 0..std.num.min(done.to_u64(), 512) { into.push_byte(part[i]) }
+    }
+    calls
+}
+
+priv fn ms_since(start: u64) -> u64 { (std.perf.now_ns() - start) / MS }
+
+priv fn transfer(from: u64, to: u64, what: str) needs { Win, std.sys.Stdio } fails { WinError } {
+    let sent: Vec<u8> = []
+    for value in 0..256 { sent.push(value.to_u8()) }
+    // PURGE_RXCLEAR.
+    let _ = Win.purge(to, 0x8)
+    let start = std.perf.now_ns()
+    let written = write(from, sent.view_of())?
+    let write_ms = ms_since(start)
+    let got = std.bytes.Bytes.new()
+    let calls = read(to, 256, mut got)?
+    let same = got.view_of() == sent.view_of()
+    say("  $what: ${if same { "ok" } else { "WRONG" }}, $written written in $write_ms ms, ${got.len()} received after ${ms_since(start)} ms in $calls reads")
+}
+
+priv fn trial(first: str, second: str) needs { Win, std.sys.Stdio } fails { WinError } {
+    let a = open(first)?
+    defer { let _ = Win.close_handle(a) }
+    let b = open(second)?
+    defer { let _ = Win.close_handle(b) }
+    say("both ports are open")
+    match try open(first) {
+        .Ok(handle) => { let _ = Win.close_handle(handle); say("a second open of $first: WORKED, so it is not exclusive") }
+        .Err(e) => { say("a second open of $first: refused with ${e.code} (5 is expected)") }
+    }
+    match try open("COM255") {
+        .Ok(handle) => { let _ = Win.close_handle(handle); say("COM255 exists") }
+        .Err(e) => { say("a port that is not there: ${e.code} (2 is expected)") }
+    }
+    for (baud, parity) in [(9600u32, 0u8), (38400, 0), (76800, 0), (115200, 0), (38400, 2), (38400, 1)] {
+        say("$baud baud, parity $parity:")
+        for (handle, name) in [(a, first.clone()), (b, second.clone())] {
+            match try set(handle, baud, parity) {
+                .Ok(text) => { say("  $name $text") }
+                .Err(e) => { say("  $name ${e.what} failed with ${e.code}") }
+            }
+            limits(handle, 1000, 3000)?
+        }
+        transfer(a, b, "$first to $second")?
+        transfer(b, a, "$second to $first")?
+    }
+    for (from, to, name) in [(a, b, first.clone()), (b, a, second.clone())] {
+        say("$name at 9600 baud, 8N1:")
+        let _ = set(from, 9600, 0)?
+        let _ = set(to, 9600, 0)?
+        let nothing = std.bytes.Bytes.new()
+        limits(from, 500, 3000)?
+        let _ = Win.purge(from, 0x8)
+        let quiet = std.perf.now_ns()
+        let _ = read(from, 1, mut nothing)?
+        say("  read of a quiet line, limit 500 ms: ${nothing.len()} octets after ${ms_since(quiet)} ms")
+        let octets: [u8; 4000] = [0x55; 4000]
+        let start = std.perf.now_ns()
+        let written = write(from, octets[0..480])?
+        let write_ms = ms_since(start)
+        let flushed = Win.flush(from)
+        say("  480 octets take 500 ms: $written written after $write_ms ms, flush gave $flushed after ${ms_since(start)} ms")
+        limits(from, 500, 300)?
+        let long = std.perf.now_ns()
+        match try write(from, octets) {
+            .Ok(count) => { say("  4000 octets with a limit of 300 ms: $count written after ${ms_since(long)} ms") }
+            .Err(e) => { say("  4000 octets with a limit of 300 ms: ${e.what}, code ${e.code}, after ${ms_since(long)} ms") }
+        }
+        // PURGE_TXABORT and PURGE_TXCLEAR.
+        let purge = std.perf.now_ns()
+        let purged = Win.purge(from, 0x5)
+        say("  throwing the rest away gave $purged after ${ms_since(purge)} ms")
+        limits(to, 300, 3000)?
+        let rest = std.bytes.Bytes.new()
+        let _ = read(to, 10000, mut rest)?
+        say("  the other end received ${rest.len()} octets in all")
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    provide { Win } {
+        let arguments = std.os.args()
+        if arguments.len() != 2 {
+            list()
+            say("usage: wintrial COMa COMb   (SENDS: only with two adapters joined to each other, never on a plant)")
+            return 0
+        }
+        match try trial(arguments[0], arguments[1]) {
+            .Ok(_) => { say("done"); 0 }
+            .Err(e) => { say("STOPPED: ${e.what} failed with Windows error ${e.code}"); 1 }
+        }
+    }
+}

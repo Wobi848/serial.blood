@@ -1,0 +1,12 @@
+Package {
+    name: "wintrial"
+    version: "0.1.0"
+    entry: "wintrial.main"
+    caps: [.Env, .Stdio]
+    ffi: Ffi {
+        symbols: [
+            "CreateFileW", "CloseHandle", "GetLastError", "ReadFile", "WriteFile", "FlushFileBuffers", "QueryDosDeviceW",
+            "GetCommState", "SetCommState", "SetCommTimeouts", "PurgeComm",
+        ]
+    }
+}
