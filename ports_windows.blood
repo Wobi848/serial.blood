@@ -1,5 +1,368 @@
-/// The list of ports on Windows: not written yet.
+/// The list of ports on Windows: SetupAPI for the present devices of the class Ports, then the DOS device names and
+/// `SERIALCOMM` for the COM ports that are not among them. No port is opened. Translated on Linux and tested there
+/// against a stand-in for the calls; it has not been linked or run on Windows.
 namespace serial
+
+/// `GUID_DEVCLASS_PORTS`, {4D36E978-E325-11CE-BFC1-08002BE10318}, as four numbers.
+priv const CLASS_PORTS: [u32; 4] = [0x4D36_E978, 0x11CE_E325, 0x0008_C1BF, 0x1803_E12B]
+/// `DEVPKEY_Device_BusReportedDeviceDesc`, {540B947E-8B40-45BC-A8A2-6A0B894CBDA2} and 4.
+priv const BUS_REPORTED: [u32; 5] = [0x540B_947E, 0x45BC_8B40, 0x0B6A_A2A8, 0xA2BD_4C89, 4]
+priv const DIGCF_PRESENT: u32 = 2
+/// The size of `SP_DEVINFO_DATA` with pointers of 64 bits, which its first field names.
+priv const DEVINFO_OCTETS: u64 = 32
+priv const SPDRP_MFG: u32 = 0xB
+priv const SPDRP_FRIENDLYNAME: u32 = 0xC
+priv const DEVPROP_TYPE_STRING: u32 = 0x12
+priv const REG_SZ: u32 = 1
+priv const DICS_FLAG_GLOBAL: u32 = 1
+priv const DIREG_DEV: u32 = 1
+priv const KEY_QUERY_VALUE: u32 = 1
+priv const HKEY_LOCAL_MACHINE: u64 = 0xFFFF_FFFF_8000_0002
+priv const ERROR_INSUFFICIENT_BUFFER: i32 = 122
+priv const ERROR_MORE_DATA: i32 = 234
+priv const ERROR_NO_MORE_ITEMS: i32 = 259
+/// The room for the DOS device names at first and at most, in units of UTF-16.
+priv const DOS_UNITS: u64 = 16384
+priv const DOS_UNITS_MAX: u64 = 4_194_304
+
+/// The calls of Windows for the list, a service of their own so that the tests can stand in for them. A text is
+/// written into a buffer of zeros; `false` means that there is none. The `code` of the errors is that of Windows.
+priv service WinList {
+    /// The set of the present devices of the class Ports.
+    fn open_set() -> u64 fails { std.os.Errno };
+    fn close_set(set: u64);
+    /// Fails with `ERROR_NO_MORE_ITEMS` after the last device.
+    fn device(set: u64, index: u32, mut info: [u64; 4]) fails { std.os.Errno };
+    fn instance_id(set: u64, mut info: [u64; 4], mut into: [u16; 512]) -> bool;
+    fn property(set: u64, mut info: [u64; 4], property: u32, mut into: [u16; 512]) -> bool;
+    fn bus_description(set: u64, mut info: [u64; 4], mut into: [u16; 512]) -> bool;
+    /// `PortName` in the key of the device.
+    fn port_name(set: u64, mut info: [u64; 4], mut into: [u16; 512]) -> bool;
+    /// All DOS device names, each ending in 0; gives the units written.
+    fn dos_names(mut into: [u16]) -> u64 fails { std.os.Errno };
+    fn open_serialcomm() -> u64 fails { std.os.Errno };
+    /// Fails with `ERROR_NO_MORE_ITEMS` after the last value.
+    fn serialcomm_value(key: u64, index: u32, mut into: [u16; 512]) -> bool fails { std.os.Errno };
+    fn close_key(key: u64);
+}
+
+priv layer WinList.Kernel: WinList needs { System } {
+    fn open_set() -> u64 fails { std.os.Errno } {
+        let set = System.setup_get_class_devs(CLASS_PORTS, 0, 0, DIGCF_PRESENT)
+        if set == INVALID_HANDLE { fail windows_failure() }
+        set
+    }
+    fn close_set(set: u64) { let _ = System.setup_destroy_list(set) }
+    fn device(set: u64, index: u32, mut info: [u64; 4]) fails { std.os.Errno } {
+        info = [DEVINFO_OCTETS, 0, 0, 0]
+        if System.setup_enum_device_info(set, index, mut info) == 0 { fail windows_failure() }
+    }
+    fn instance_id(set: u64, mut info: [u64; 4], mut into: [u16; 512]) -> bool {
+        let needed: u32 = 0
+        System.setup_instance_id(set, mut info, mut into, 512, mut needed) != 0
+    }
+    fn property(set: u64, mut info: [u64; 4], property: u32, mut into: [u16; 512]) -> bool {
+        let kind: u32 = 0
+        let needed: u32 = 0
+        System.setup_registry_property(set, mut info, property, mut kind, mut into, 1024, mut needed) != 0
+            && kind == REG_SZ
+    }
+    fn bus_description(set: u64, mut info: [u64; 4], mut into: [u16; 512]) -> bool {
+        let kind: u32 = 0
+        let needed: u32 = 0
+        System.setup_device_property(set, mut info, BUS_REPORTED, mut kind, mut into, 1024, mut needed, 0) != 0
+            && kind == DEVPROP_TYPE_STRING
+    }
+    fn port_name(set: u64, mut info: [u64; 4], mut into: [u16; 512]) -> bool {
+        let key = System.setup_open_device_key(set, mut info, DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_QUERY_VALUE)
+        if key == INVALID_HANDLE { return false }
+        let name = wide_ascii("PortName")
+        let kind: u32 = 0
+        let octets: u32 = 1024
+        let code = System.reg_query_value(key, name.view_of(), 0, mut kind, mut into, mut octets)
+        let _ = System.reg_close_key(key)
+        code == 0 && kind == REG_SZ
+    }
+    fn dos_names(mut into: [u16]) -> u64 fails { std.os.Errno } {
+        let units = System.query_dos_device(0, mut into, into.len.to_u32())
+        if units == 0 { fail windows_failure() }
+        units.to_u64()
+    }
+    fn open_serialcomm() -> u64 fails { std.os.Errno } {
+        let name = wide_ascii("HARDWARE\\DEVICEMAP\\SERIALCOMM")
+        let key: u64 = 0
+        // The functions of the registry give the code themselves.
+        let code = System.reg_open_key(HKEY_LOCAL_MACHINE, name.view_of(), 0, KEY_QUERY_VALUE, mut key)
+        if code != 0 { fail std.os.Errno { code } }
+        key
+    }
+    fn serialcomm_value(key: u64, index: u32, mut into: [u16; 512]) -> bool fails { std.os.Errno } {
+        let name: [u16; 512] = [0; 512]
+        let name_units: u32 = 512
+        let kind: u32 = 0
+        let octets: u32 = 1024
+        let code = System.reg_enum_value(key, index, mut name, mut name_units, 0, mut kind, mut into, mut octets)
+        if code != 0 { fail std.os.Errno { code } }
+        kind == REG_SZ
+    }
+    fn close_key(key: u64) { let _ = System.reg_close_key(key) }
+}
+
+priv fn wide_ascii(text: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for i in 0..text.len() { out.push(text.byte(i).to_u16()) }
+    out.push(0)
+    out
+}
+
+/// The text up to the first 0, or all of `units` without one; empty if it is no UTF-16.
+priv fn text_of(units: [u16]) -> str {
+    let end: u64 = 0
+    while end < units.len && units[end] != 0 {
+        end += 1
+    }
+    std.sys.utf16_slice_to_utf8(units[0..end]) ?? ""
+}
+
+/// `COM3` for `COM3` in any case of letters; `.None` for any other text, such as `LPT1`.
+priv fn com_name(text: str) -> Option<str> {
+    if text.len() < 4 { return .None }
+    for (at, lower) in [(0u64, 99u8), (1, 111), (2, 109)] {
+        // 0x20 turns an ASCII capital into its small letter.
+        if text.byte(at) | 0x20 != lower { return .None }
+    }
+    let name = "COM"
+    for i in 3..text.len() {
+        let digit = text.byte(i)
+        if !is_digit(digit) { return .None }
+        std.text.push_char(mut name, std.text.Char(digit.to_u32()))
+    }
+    .Some(name)
+}
+
+/// The COM ports among names that end in 0 each; an empty name ends the list.
+priv fn com_names_in(units: [u16]) -> Vec<str> {
+    let found: Vec<str> = []
+    let start: u64 = 0
+    while start < units.len && units[start] != 0 {
+        let end = start
+        while end < units.len && units[end] != 0 {
+            end += 1
+        }
+        if com_name(text_of(units[start..end])) is .Some(name) { found.push(name) }
+        start = end + 1
+    }
+    found
+}
+
+/// What the instance id of a device says about its USB adapter.
+@derive(Eq, Show)
+priv struct UsbId {
+    priv vendor_id: Option<u16>
+    priv product_id: Option<u16>
+    priv serial_number: Option<str>
+}
+
+/// The four hexadecimal digits after `key` at `at`, if `&`, `+` or the end of the text follows them.
+priv fn id_number(text: str, at: u64, key: str) -> Option<u16> {
+    let start = at + key.len()
+    if start + 4 > text.len() { return .None }
+    for i in 0..key.len() {
+        if ascii_upper(text.byte(at + i)) != key.byte(i) { return .None }
+    }
+    let number: u16 = 0
+    for i in start..(start + 4) {
+        let digit = hex_digit(text.byte(i))?
+        number = number * 16 + digit
+    }
+    if start + 4 < text.len() && text.byte(start + 4) != '&' && text.byte(start + 4) != '+' { return .None }
+    .Some(number)
+}
+
+priv fn ascii_upper(byte: u8) -> u8 {
+    if byte >= 'a' && byte <= 'z' { byte - 32 } else { byte }
+}
+
+priv fn same_word(text: str, upper: str) -> bool {
+    if text.len() != upper.len() { return false }
+    for i in 0..text.len() {
+        if ascii_upper(text.byte(i)) != upper.byte(i) { return false }
+    }
+    true
+}
+
+/// `.None` for a device that is not USB. The shapes are `USB\VID_1A86&PID_7523\...` and, of FTDI's own driver,
+/// `FTDIBUS\VID_0403+PID_6001+...\0000`.
+priv fn usb_id_of(instance: str) -> Option<UsbId> {
+    let parts = std.text.split(instance, "\\")
+    if parts.len() != 3 { return .None }
+    let ftdi = same_word(parts[0], "FTDIBUS")
+    if !ftdi && !same_word(parts[0], "USB") { return .None }
+    let device = parts[1].clone()
+    if device.len() < 4 || !same_word(std.text.splitn(device, "_", 2)[0], "VID") { return .None }
+    // `VID_xxxx`, one mark, `PID_xxxx`.
+    let vendor_id = id_number(device, 0, "VID_")
+    let product_id = if device.len() > 9 { id_number(device, 9, "PID_") } else { Option<u16>.None }
+    // Exactly the two numbers: with more, such as `&MI_00`, this is a part of a device.
+    let whole = !ftdi && vendor_id.is_some() && product_id.is_some() && device.len() == 17 && device.byte(8) == '&'
+    let last = parts[2].clone()
+    // With a `&` Windows made the last part up, for a device without a serial number.
+    let serial_number = if whole && !last.contains("&") { clean_name(last) } else { Option<str>.None }
+    .Some(UsbId { vendor_id, product_id, serial_number })
+}
+
+/// The friendly name without the ` (COMn)` at its end.
+priv fn without_port(name: str) -> str {
+    if !name.ends_with(")") { return name.clone() }
+    let at = name.len()
+    while at >= 2 {
+        at -= 1
+        if name.byte(at) == '(' && name.byte(at - 1) == ' ' {
+            if com_name(name[at + 1..name.len() - 1]).is_none() { break }
+            return name[0..at - 1]
+        }
+    }
+    name.clone()
+}
+
+/// The texts that Windows gives about a device; each is empty if it gives none.
+priv struct DeviceTexts {
+    priv instance: str = ""
+    priv friendly: str = ""
+    priv bus: str = ""
+    priv manufacturer: str = ""
+}
+
+priv fn win_port(path: str, texts: DeviceTexts) -> PortInfo {
+    let reported = clean_name(texts.bus)
+    let product = if reported.is_some() { reported } else { clean_name(without_port(texts.friendly)) }
+    let port = PortInfo {
+        path: path.clone(),
+        usb: false,
+        manufacturer: clean_name(texts.manufacturer),
+        product,
+        serial_number: .None,
+        by_id: .None,
+    }
+    if usb_id_of(texts.instance) is .Some(id) {
+        port.usb = true
+        port.vendor_id = id.vendor_id
+        port.product_id = id.product_id
+        port.serial_number = id.serial_number.clone()
+    }
+    port
+}
+
+priv fn list_failure(code: i32) -> Error {
+    if code == ERROR_ACCESS_DENIED.to_i32() { .Denied } else { .System { code } }
+}
+
+/// Adds `port` unless one with its path is there already.
+priv fn add_port(mut ports: Vec<PortInfo>, move port: PortInfo) {
+    for known in ports {
+        if known.path == port.path { return }
+    }
+    ports.push(move port)
+}
+
+/// The device at `info`, if it has a COM name.
+priv fn device_port(set: u64, mut info: [u64; 4]) -> Option<PortInfo> needs { WinList } {
+    let name: [u16; 512] = [0; 512]
+    if !WinList.port_name(set, mut info, mut name) { return .None }
+    let path = com_name(text_of(name))?
+    let instance: [u16; 512] = [0; 512]
+    let friendly: [u16; 512] = [0; 512]
+    let bus: [u16; 512] = [0; 512]
+    let manufacturer: [u16; 512] = [0; 512]
+    // What a call leaves in its buffer when it fails is not read.
+    if !WinList.instance_id(set, mut info, mut instance) { instance = [0; 512] }
+    if !WinList.property(set, mut info, SPDRP_FRIENDLYNAME, mut friendly) { friendly = [0; 512] }
+    if !WinList.bus_description(set, mut info, mut bus) { bus = [0; 512] }
+    if !WinList.property(set, mut info, SPDRP_MFG, mut manufacturer) { manufacturer = [0; 512] }
+    let texts = DeviceTexts {
+        instance: text_of(instance),
+        friendly: text_of(friendly),
+        bus: text_of(bus),
+        manufacturer: text_of(manufacturer),
+    }
+    .Some(win_port(path, texts))
+}
+
+priv fn add_devices(mut ports: Vec<PortInfo>) needs { WinList } fails { Error } {
+    let set = try { WinList.open_set()? } catch { std.os.Errno { code } => fail list_failure(code) }
+    defer WinList.close_set(set)
+    loop (index: u32 = 0) {
+        let info: [u64; 4] = [0; 4]
+        try { WinList.device(set, index, mut info)? } catch {
+            std.os.Errno { code } => {
+                if code == ERROR_NO_MORE_ITEMS { break }
+                fail list_failure(code)
+            }
+        }
+        if device_port(set, mut info) is .Some(port) { add_port(mut ports, port.clone()) }
+        continue(index + 1)
+    }
+}
+
+priv fn dos_ports() -> Vec<str> needs { WinList } fails { Error } {
+    let room = DOS_UNITS
+    loop {
+        let units: Vec<u16> = []
+        for _unit in 0..room { units.push(0) }
+        try {
+            let written = WinList.dos_names(mut units)?
+            return com_names_in(units[0..std.num.min(written, room)])
+        } catch {
+            std.os.Errno { code } => {
+                if code != ERROR_INSUFFICIENT_BUFFER || room >= DOS_UNITS_MAX { fail list_failure(code) }
+            }
+        }
+        room *= 4
+    }
+}
+
+/// The COM ports of `SERIALCOMM`. A computer on which no port was ever there may not have the key.
+priv fn serialcomm_ports() -> Vec<str> needs { WinList } fails { Error } {
+    let found: Vec<str> = []
+    let key = try { WinList.open_serialcomm()? } catch {
+        std.os.Errno { code } => {
+            if code == ERROR_FILE_NOT_FOUND.to_i32() { return found }
+            fail list_failure(code)
+        }
+    }
+    defer WinList.close_key(key)
+    loop (index: u32 = 0) {
+        let value: [u16; 512] = [0; 512]
+        try {
+            if WinList.serialcomm_value(key, index, mut value)? {
+                if com_name(text_of(value)) is .Some(name) { found.push(name) }
+            }
+        } catch {
+            std.os.Errno { code } => {
+                if code == ERROR_NO_MORE_ITEMS { break }
+                // A value too long for a COM name is passed over.
+                if code != ERROR_MORE_DATA { fail list_failure(code) }
+            }
+        }
+        continue(index + 1)
+    }
+    found
+}
+
+priv fn list_with() -> Vec<PortInfo> needs { WinList } fails { Error } {
+    let ports: Vec<PortInfo> = []
+    add_devices(mut ports)?
+    // The ports of the devices come first: a name alone says less.
+    let names = dos_ports()?
+    for name in serialcomm_ports()? { names.push(name.clone()) }
+    for name in names { add_port(mut ports, win_port(name, DeviceTexts {})) }
+    ports.sort_by { a, b => compare_ports(a, b) }
+    ports
+}
+
+priv fn windows_list_ports() -> Vec<PortInfo> needs { System } fails { Error } {
+    provide { WinList.Kernel } { list_with()? }
+}
 
 priv fn windows_list() -> Vec<PortInfo> fails { Error } {
     fail .Unsupported

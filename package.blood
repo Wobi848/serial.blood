@@ -4,5 +4,10 @@ Package {
     ffi: Ffi { symbols: ["open", "read", "write", "close", "ioctl", "flock", "CreateFileW", "CloseHandle", "GetLastError", "ReadFile",
         "WriteFile", "FlushFileBuffers", "GetCommState", "SetCommState", "SetCommTimeouts", "PurgeComm",
         "ClearCommError", "Sleep",
-        "EscapeCommFunction", "GetCommModemStatus", "SetCommBreak", "ClearCommBreak"] }
+        "EscapeCommFunction", "GetCommModemStatus", "SetCommBreak", "ClearCommBreak",
+        "SetupDiGetClassDevsW", "SetupDiEnumDeviceInfo", "SetupDiGetDeviceInstanceIdW",
+        "SetupDiGetDeviceRegistryPropertyW", "SetupDiGetDevicePropertyW", "SetupDiOpenDevRegKey",
+        "SetupDiDestroyDeviceInfoList", "RegOpenKeyExW", "RegQueryValueExW", "RegEnumValueW", "RegCloseKey",
+        "QueryDosDeviceW"],
+        windows: Link { libs: ["setupapi", "advapi32"] } }
 }

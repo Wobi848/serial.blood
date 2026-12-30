@@ -1,0 +1,236 @@
+namespace serial
+
+// A stand-in for the calls of Windows. None of this shows what Windows does. The serial number is invented.
+
+/// A device as the stand-in has it; an empty text is one that the call does not give.
+priv struct FakeDevice {
+    priv port: str
+    priv instance: str = ""
+    priv friendly: str = ""
+    priv bus: str = ""
+    priv manufacturer: str = ""
+}
+
+priv struct FakeList {
+    priv devices: Vec<FakeDevice>
+    priv dos: Vec<str>
+    priv serialcomm: Vec<str>
+    priv error_set: i32 = 0
+    priv error_device: i32 = 259
+    priv error_dos: i32 = 0
+    priv error_key: i32 = 0
+    /// The units that the DOS names are said to need.
+    priv dos_needs: u64 = 0
+    priv open_sets: std.sync.Atomic<u32>
+    priv open_keys: std.sync.Atomic<u32>
+}
+
+priv fn count_down(counter: std.sync.Atomic<u32>) { let _ = counter.fetch_sub(1, .SeqCst) }
+
+priv fn fake_list(move devices: Vec<FakeDevice>, move dos: Vec<str>, move serialcomm: Vec<str>) -> FakeList {
+    FakeList { devices, dos, serialcomm, open_sets: std.sync.Atomic.new(0), open_keys: std.sync.Atomic.new(0) }
+}
+
+/// Writes `text` into `into`, without a 0 after it where there is no room; whether there is a text.
+priv fn give(text: str, mut into: [u16]) -> bool {
+    for i in 0..std.num.min(text.len(), into.len) { into[i] = text.byte(i).to_u16() }
+    !text.is_empty()
+}
+
+priv layer Devices(state: view FakeList): WinList {
+    fn open_set() -> u64 fails { std.os.Errno } {
+        answer(state.error_set)?
+        count_up(state.open_sets, 1)
+        5
+    }
+    fn close_set(set: u64) { count_down(state.open_sets) }
+    fn device(set: u64, index: u32, mut info: [u64; 4]) fails { std.os.Errno } {
+        if index.to_u64() >= state.devices.len() { fail std.os.Errno { code: state.error_device } }
+        info = [32, index.to_u64(), 0, 0]
+    }
+    fn instance_id(set: u64, mut info: [u64; 4], mut into: [u16; 512]) -> bool {
+        give(state.devices[info[1]].instance, mut into)
+    }
+    fn property(set: u64, mut info: [u64; 4], property: u32, mut into: [u16; 512]) -> bool {
+        if property == SPDRP_MFG {
+            give(state.devices[info[1]].manufacturer, mut into)
+        } else {
+            give(state.devices[info[1]].friendly, mut into)
+        }
+    }
+    fn bus_description(set: u64, mut info: [u64; 4], mut into: [u16; 512]) -> bool {
+        // A call that fails may still have written.
+        let text = state.devices[info[1]].bus.clone()
+        if text.is_empty() {
+            let _ = give("left over", mut into)
+            false
+        } else {
+            give(text, mut into)
+        }
+    }
+    fn port_name(set: u64, mut info: [u64; 4], mut into: [u16; 512]) -> bool {
+        give(state.devices[info[1]].port, mut into)
+    }
+    fn dos_names(mut into: [u16]) -> u64 fails { std.os.Errno } {
+        answer(state.error_dos)?
+        if into.len < state.dos_needs { fail std.os.Errno { code: 122 } }
+        let at: u64 = 0
+        for name in state.dos {
+            let _ = give(name, mut into[at..])
+            at += name.len() + 1
+        }
+        at + 1
+    }
+    fn open_serialcomm() -> u64 fails { std.os.Errno } {
+        answer(state.error_key)?
+        count_up(state.open_keys, 1)
+        9
+    }
+    fn serialcomm_value(key: u64, index: u32, mut into: [u16; 512]) -> bool fails { std.os.Errno } {
+        if index.to_u64() >= state.serialcomm.len() { fail std.os.Errno { code: 259 } }
+        let value = state.serialcomm[index.to_u64()].clone()
+        if value == "too long" { fail std.os.Errno { code: 234 } }
+        give(value, mut into)
+    }
+    fn close_key(key: u64) { count_down(state.open_keys) }
+}
+
+priv const CH343: FakeDevice = FakeDevice {
+    port: "COM6",
+    instance: "USB\\VID_1A86&PID_55D3\\AB12CD34EF",
+    friendly: "USB-Enhanced-SERIAL CH343 (COM6)",
+    bus: "USB Single Serial",
+    manufacturer: "wch.cn",
+}
+priv const CH340: FakeDevice = FakeDevice {
+    port: "COM3",
+    instance: "USB\\VID_1A86&PID_7523\\5&3228529E&0&2",
+    friendly: "USB-SERIAL CH340 (COM3)",
+    bus: "USB2.0-Serial",
+    manufacturer: "wch.cn",
+}
+
+/// The list of the stand-in, which must have closed what it opened.
+priv fn listed(state: FakeList) -> Vec<PortInfo> fails { Error } {
+    let ports = provide { Devices(state) } { list_with()? }
+    assert state.open_sets.load(.SeqCst) == 0 && state.open_keys.load(.SeqCst) == 0
+    ports
+}
+
+priv fn list_error(state: FakeList) -> Option<Error> {
+    try {
+        let _ = listed(state)?
+        .None
+    } catch { error => .Some(error) }
+}
+
+test "USB adapters are listed with their names and numbers" {
+    let ports = listed(fake_list([CH343, CH340], ["C:", "COM3", "COM6", "NUL"], ["COM3", "COM6"]))?
+    assert paths(ports) == "COM3 COM6 "
+    assert ports[0] == PortInfo {
+        path: "COM3",
+        usb: true,
+        manufacturer: .Some("wch.cn"),
+        product: .Some("USB2.0-Serial"),
+        serial_number: .None,
+        by_id: .None,
+        vendor_id: .Some(0x1A86),
+        product_id: .Some(0x7523),
+    }
+    assert ports[1].serial_number == .Some("AB12CD34EF")
+    assert ports[1].product == .Some("USB Single Serial")
+    assert ports[1].product_id == .Some(0x55D3)
+}
+
+test "without a bus reported description the friendly name is the product, without its COM port" {
+    let plain = FakeDevice { port: "COM1", instance: "ACPI\\PNP0501\\0", friendly: "Communications Port (COM1)" }
+    let ports = listed(fake_list([plain], [], []))?
+    assert !ports[0].usb
+    assert ports[0].product == .Some("Communications Port")
+    assert ports[0].vendor_id.is_none() && ports[0].serial_number.is_none() && ports[0].manufacturer.is_none()
+    assert without_port("Port (COM12)") == "Port"
+    for name in ["Port (LPT1)", "Port (USB)", "Port", "(COM1)", "a)", ")"] {
+        assert without_port(name) == name
+    }
+}
+
+test "ports that only the DOS names or SERIALCOMM know are listed, USB first, numbers in order" {
+    let state = fake_list([CH343], ["COM10", "com9", "LPT1", "COM", "COM1x", "COM6"], ["COM11", "too long", "", "COM2"])
+    let ports = listed(state)?
+    assert paths(ports) == "COM6 COM2 COM9 COM10 COM11 "
+    assert ports[1] == PortInfo {
+        path: "COM2", usb: false, manufacturer: .None, product: .None, serial_number: .None, by_id: .None,
+    }
+}
+
+test "a device without a COM port name is left out" {
+    let ports = listed(fake_list([FakeDevice { port: "LPT1" }, FakeDevice { port: "" }, CH340], [], []))?
+    assert paths(ports) == "COM3 "
+}
+
+test "the serial number is the last part of a whole USB device without a &" {
+    let id = usb_id_of("usb\\vid_1a86&pid_55d3\\Ab12")
+    assert id == .Some(UsbId { vendor_id: .Some(0x1A86), product_id: .Some(0x55D3), serial_number: .Some("Ab12") })
+    for instance in ["USB\\VID_1A86&PID_7523\\5&3228529E&0&2", "USB\\VID_1A86&PID_55D3&MI_00\\AB12",
+        "USB\\VID_1A86&PID_55D3\\"] {
+        let id = usb_id_of(instance)
+        assert id.is_some()
+        if id is .Some(found) { assert found.serial_number.is_none() }
+    }
+}
+
+test "FTDI's own driver gives the numbers and no serial number" {
+    let id = usb_id_of("FTDIBUS\\VID_0403+PID_6001+A10KXXXXA\\0000")
+    assert id == .Some(UsbId { vendor_id: .Some(0x0403), product_id: .Some(0x6001), serial_number: .None })
+}
+
+test "other instance ids are not USB, and what is not four digits is no number" {
+    for instance in ["", "USB", "ACPI\\PNP0501\\0", "BTHENUM\\{00001101}_VID&0001\\7&0", "USB\\ROOT_HUB30\\4&1",
+        "USB\\VID_1A86&PID_55D3", "USB\\\\"] {
+        assert usb_id_of(instance).is_none()
+    }
+    for device in ["VID_", "VID_1A8", "VID_1A8G&PID_55D", "VID_1A866&PID_55D3X"] {
+        let id = usb_id_of("USB\\$device\\AB12")
+        assert id == .Some(UsbId { vendor_id: .None, product_id: .None, serial_number: .None })
+    }
+}
+
+test "a text is not read past the end of its buffer" {
+    let units: [u16; 4] = [65, 66, 67, 68]
+    assert text_of(units) == "ABCD"
+    assert text_of(units[0..2]) == "AB"
+    let torn: [u16; 2] = [65, 0xD800]
+    assert text_of(torn) == ""
+    let names: [u16; 9] = [67, 79, 77, 49, 0, 67, 79, 77, 50]
+    assert com_names_in(names).view_of() == ["COM1", "COM2"]
+    assert com_names_in(names[0..4]).view_of() == ["COM1"]
+    // A name that fills the whole buffer of 512 units, with no 0.
+    let long = ""
+    for i in 0..600 { long.push("x") }
+    let ports = listed(fake_list([FakeDevice { port: "COM4", friendly: long }], [], []))?
+    assert std.text.char_count(ports[0].product ?? "") == 128
+}
+
+test "DOS names that need more room are asked for again" {
+    let state = fake_list([], ["COM7"], [])
+    state.dos_needs = 100_000
+    assert paths(listed(state)?) == "COM7 "
+}
+
+test "a computer without SERIALCOMM still lists, other failures are errors" {
+    let state = fake_list([CH340], [], [])
+    state.error_key = 2
+    assert paths(listed(state)?) == "COM3 "
+    state.error_key = 5
+    assert list_error(state) == .Some(Error.Denied)
+    state.error_key = 0
+    state.error_dos = 31
+    assert list_error(state) == .Some(Error.System { code: 31 })
+    state.error_dos = 122
+    assert list_error(state) == .Some(Error.System { code: 122 })
+    state.error_dos = 0
+    state.error_device = 13
+    assert list_error(state) == .Some(Error.System { code: 13 })
+    state.error_set = 5
+    assert list_error(state) == .Some(Error.Denied)
+}

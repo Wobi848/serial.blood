@@ -1,10 +1,13 @@
 /// The serial ports of this computer.
 namespace serial
 
+/// The longest name of an adapter, in characters.
+priv const NAME_CHARS: u64 = 128
+
 /// One serial port.
 @derive(Eq, Show)
 pub struct PortInfo {
-    /// The device file to open, such as `/dev/ttyUSB0`.
+    /// What to open: the device file, such as `/dev/ttyUSB0`, or on Windows the COM port, such as `COM3`.
     pub path: str
     /// The port belongs to a USB adapter.
     pub usb: bool
@@ -12,9 +15,11 @@ pub struct PortInfo {
     pub product: Option<str>
     pub serial_number: Option<str>
     /// The path under `/dev/serial/by-id`, which stays the same when the adapter is plugged in again.
+    /// Always `None` on Windows.
     pub by_id: Option<str>
     /// The USB vendor number, from the adapter's `idVendor`. `None` for a port that is not USB, and if
-    /// the file is missing, cannot be read or does not hold four hexadecimal digits.
+    /// the file is missing, cannot be read or does not hold four hexadecimal digits. On Windows it is
+    /// taken from the instance id of the device.
     pub vendor_id: Option<u16> = .None
     /// The USB product number, from the adapter's `idProduct`, under the same conditions as `vendor_id`.
     pub product_id: Option<u16> = .None
@@ -26,8 +31,50 @@ pub struct PortInfo {
 /// A computer without `/sys/class/tty` has no ports: the list is empty. It fails only when that folder is
 /// there and cannot be listed, with `Error.Denied` or `Error.System` (`code` is 0 if the system gave none).
 /// Whatever else cannot be read leaves the names of that port `None`.
+///
+/// On Windows it is `Unsupported`: `list_ports` lists the ports there, and on Linux too.
 pub fn list() -> Vec<PortInfo> needs { std.sys.Fs } fails { Error } {
     if std.os.target() is .Windows { windows_list()? } else { linux_list()? }
+}
+
+/// On Linux exactly what `list` gives, and fails as it does. On Windows the COM ports, in the same order, without
+/// opening one. Translated on Linux and tested there against a stand-in for the calls; not linked or run on Windows.
+///
+/// The ports are those of the present devices of the class Ports, and every further COM name among the DOS device
+/// names or in the registry (`SERIALCOMM`), which has no names or numbers. LPT ports are left out.
+///
+/// On Windows a port is `usb` if its instance id begins with `USB\VID_` or `FTDIBUS\VID_`. `product` is what the
+/// device reports to the bus, or its friendly name without ` (COMn)`; `manufacturer` is the one Windows names,
+/// which may be that of the driver. Both are given for ports that are not USB too. `serial_number` is the last
+/// part of `USB\VID_xxxx&PID_xxxx\...`, unless it holds a `&`: then Windows made it up for a device without one.
+/// It is `None` for one interface of several (`&MI_`) and for FTDI's own driver (`FTDIBUS`), which was not tried.
+///
+/// It fails with `Error.Denied` or `Error.System` if Windows does not give one of the three lists.
+pub fn list_ports() -> Vec<PortInfo> needs { System, std.sys.Fs } fails { Error } {
+    if std.os.target() is .Windows { windows_list_ports()? } else { linux_list()? }
+}
+
+/// A name that a device or its driver tells. It is foreign input: no control characters, a bounded length.
+priv fn clean_name(text: str) -> Option<str> {
+    let name = ""
+    let taken: u64 = 0
+    for c in text.trim().chars() {
+        if taken == NAME_CHARS {
+            break
+        }
+        if !is_control(c) {
+            std.text.push_char(mut name, c)
+            taken += 1
+        }
+    }
+    if name.is_empty() {
+        return .None
+    }
+    .Some(name)
+}
+
+priv fn is_control(c: u32) -> bool {
+    c < 0x20 || (c >= 0x7F && c < 0xA0)
 }
 
 priv fn compare_ports(a: PortInfo, b: PortInfo) -> std.Ordering {

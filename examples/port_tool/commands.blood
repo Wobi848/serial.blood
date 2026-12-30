@@ -11,8 +11,8 @@ pub fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out(std.bytes.of_str("$line\n"))?
 }
 
-priv fn list_ports() needs { std.sys.Fs, std.sys.Stdio } fails { serial.Error, std.sys.IoError } {
-    let ports = serial.list()?
+priv fn list_ports() needs { serial.System, std.sys.Fs, std.sys.Stdio } fails { serial.Error, std.sys.IoError } {
+    let ports = serial.list_ports()?
     if ports.is_empty() { say("No serial ports found.")? }
     for port in ports { say(port_line(port))? }
 }

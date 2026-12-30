@@ -3,8 +3,6 @@ namespace serial
 
 /// The folders looked at for the USB adapter: the port's device and those above it.
 priv const ADAPTER_DEPTH: u64 = 4
-/// The longest name of an adapter, in characters.
-priv const NAME_CHARS: u64 = 128
 
 priv fn linux_list() -> Vec<PortInfo> needs { std.sys.Fs } fails { Error } {
     list_under("")?
@@ -120,28 +118,9 @@ priv fn hex_digit(byte: u8) -> Option<u16> {
     .None
 }
 
-/// A name the adapter tells about itself. It is foreign input: no control characters, a bounded length.
+/// A name the adapter tells about itself.
 priv fn adapter_name(path: str) -> Option<str> needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text(path) ?? ""
-    let name = ""
-    let taken: u64 = 0
-    for c in text.trim().chars() {
-        if taken == NAME_CHARS {
-            break
-        }
-        if !is_control(c) {
-            std.text.push_char(mut name, c)
-            taken += 1
-        }
-    }
-    if name.is_empty() {
-        return .None
-    }
-    .Some(name)
-}
-
-priv fn is_control(c: u32) -> bool {
-    c < 0x20 || (c >= 0x7F && c < 0xA0)
+    clean_name(std.sys.Fs.read_text(path) ?? "")
 }
 
 /// The path under `/dev/serial/by-id` of each port that has one, by the port's name.

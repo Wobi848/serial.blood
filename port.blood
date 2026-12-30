@@ -51,6 +51,31 @@ pub shareable extern service System {
     priv fn set_comm_break(handle: u64) -> i32 = "SetCommBreak";
     @target(os: "windows")
     priv fn clear_comm_break(handle: u64) -> i32 = "ClearCommBreak";
+    // The list of ports: SetupAPI, the registry and the DOS device names.
+    @target(os: "windows")
+    priv fn setup_get_class_devs(@ptr class: [u32], enumerator: u64, parent: u64, flags: u32) -> u64 = "SetupDiGetClassDevsW";
+    @target(os: "windows")
+    priv fn setup_enum_device_info(set: u64, index: u32, @ptr mut info: [u64]) -> i32 = "SetupDiEnumDeviceInfo";
+    @target(os: "windows")
+    priv fn setup_instance_id(set: u64, @ptr mut info: [u64], @ptr mut into: [u16], units: u32, mut needed: u32) -> i32 = "SetupDiGetDeviceInstanceIdW";
+    @target(os: "windows")
+    priv fn setup_registry_property(set: u64, @ptr mut info: [u64], property: u32, mut kind: u32, @ptr mut into: [u16], octets: u32, mut needed: u32) -> i32 = "SetupDiGetDeviceRegistryPropertyW";
+    @target(os: "windows")
+    priv fn setup_device_property(set: u64, @ptr mut info: [u64], @ptr key: [u32], mut kind: u32, @ptr mut into: [u16], octets: u32, mut needed: u32, flags: u32) -> i32 = "SetupDiGetDevicePropertyW";
+    @target(os: "windows")
+    priv fn setup_open_device_key(set: u64, @ptr mut info: [u64], scope: u32, profile: u32, kind: u32, access: u32) -> u64 = "SetupDiOpenDevRegKey";
+    @target(os: "windows")
+    priv fn setup_destroy_list(set: u64) -> i32 = "SetupDiDestroyDeviceInfoList";
+    @target(os: "windows")
+    priv fn reg_open_key(key: u64, @ptr name: [u16], options: u32, access: u32, mut opened: u64) -> i32 = "RegOpenKeyExW";
+    @target(os: "windows")
+    priv fn reg_query_value(key: u64, @ptr name: [u16], reserved: u64, mut kind: u32, @ptr mut into: [u16], mut octets: u32) -> i32 = "RegQueryValueExW";
+    @target(os: "windows")
+    priv fn reg_enum_value(key: u64, index: u32, @ptr mut name: [u16], mut name_units: u32, reserved: u64, mut kind: u32, @ptr mut into: [u16], mut octets: u32) -> i32 = "RegEnumValueW";
+    @target(os: "windows")
+    priv fn reg_close_key(key: u64) -> i32 = "RegCloseKey";
+    @target(os: "windows")
+    priv fn query_dos_device(name: u64, @ptr mut into: [u16], units: u32) -> u32 = "QueryDosDeviceW";
 }
 
 /// An open port, held by one owner until `close`.

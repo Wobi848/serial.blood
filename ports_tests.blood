@@ -226,3 +226,15 @@ test "text from an adapter loses control characters and is cut" {
         assert std.text.char_count(ports[0].serial_number ?? "") == 128
     }
 }
+
+@target(os: "linux")
+test "list_ports gives on Linux what list gives" {
+    provide { std.sys.MemFs, System } {
+        file("/sys/devices/usb1/1-1/idVendor", "0403\n")?
+        std.sys.Fs.make_dir_all("/sys/devices/usb1/1-1/1-1:1.0/ttyUSB0")?
+        link("/sys/devices/usb1/1-1/1-1:1.0/ttyUSB0", "/sys/class/tty/ttyUSB0/device")?
+        let ports = list_ports()?
+        assert paths(ports) == "/dev/ttyUSB0 "
+        assert ports.view_of() == list()?.view_of()
+    }
+}
