@@ -1,0 +1,158 @@
+/// The settings as macOS takes them: Apple's `struct termios`, 72 octets on arm64. Pure, so that it is built and
+/// tested on every system. NOT TRIED ON ADAPTERS.
+///
+/// Numbers and layout after xnu's bsd/sys/termios.h; what the serial drivers do with them after IOSerialFamily's
+/// IOSerialBSDClient.cpp.
+///
+/// A port is set in this order: `refused_on_macos`; `macos_termios_of` with `tcsetattr`; `IOSSIOSPEED` with
+/// `macos_speed_to_set_after`, when that gives a speed; then `refused_macos_setting` on what `tcgetattr` reports.
+/// Every `tcsetattr` carries a speed of termios, also one on a port that runs at another speed: hand it the octets of
+/// `macos_termios_of` or put such a speed in, never what `tcgetattr` reported after an `IOSSIOSPEED`.
+namespace serial
+
+priv const MACOS_TERMIOS_LEN: u64 = 72
+priv const MACOS_AT_IFLAG: u64 = 0
+priv const MACOS_AT_CFLAG: u64 = 16
+/// `c_cc` begins at 32; `VSTART` is 12, `VSTOP` 13, `VMIN` 16 and `VTIME` 17.
+priv const MACOS_AT_VSTART: u64 = 44
+priv const MACOS_AT_VSTOP: u64 = 45
+priv const MACOS_AT_ISPEED: u64 = 56
+priv const MACOS_AT_OSPEED: u64 = 64
+
+priv const MACOS_PARMRK: u32 = 0x8
+priv const MACOS_INPCK: u32 = 0x10
+priv const MACOS_IXON: u32 = 0x200
+priv const MACOS_IXOFF: u32 = 0x400
+
+priv const MACOS_CSIZE: u32 = 0x300
+priv const MACOS_CS5: u32 = 0
+priv const MACOS_CS6: u32 = 0x100
+priv const MACOS_CS7: u32 = 0x200
+priv const MACOS_CS8: u32 = 0x300
+priv const MACOS_CSTOPB: u32 = 0x400
+priv const MACOS_CREAD: u32 = 0x800
+priv const MACOS_PARENB: u32 = 0x1000
+priv const MACOS_PARODD: u32 = 0x2000
+priv const MACOS_HUPCL: u32 = 0x4000
+priv const MACOS_CLOCAL: u32 = 0x8000
+priv const MACOS_CCTS_OFLOW: u32 = 0x10000
+priv const MACOS_CRTS_IFLOW: u32 = 0x20000
+/// Flow control by DTR, which `Settings` has no name for: a driver that reports it does something else than asked.
+priv const MACOS_CDTR_IFLOW: u32 = 0x40000
+
+/// What `macos_termios_of` carries in place of a speed that termios does not take.
+priv const MACOS_STAND_IN_SPEED: u32 = 9600
+/// The driver is handed the speed in half bits as a 32 bit number: a larger speed would be cut off there.
+priv const MACOS_MAX_SPEED: u32 = 0x7FFF_FFFF
+
+/// Whether `tcsetattr` takes this speed: the table `iossspeeds` without its 0 and without the numbers that stand for
+/// a neighbouring speed, such as 19001 for 19200. Any other number in `c_ospeed` is refused when it is even, and taken
+/// as the divider of an external MIDI clock when it is odd.
+priv fn macos_termios_speed(baud: u32) -> bool {
+    match baud {
+        50 | 75 | 110 | 134 | 150 | 200 | 300 | 600 | 1200 | 1800 | 2400 | 4800 | 7200 | 9600 | 14400 | 19200 |
+        28800 | 38400 | 57600 | 76800 | 115200 | 230400 | 460800 | 921600 | 1_843_200 => true,
+        _ => false,
+    }
+}
+
+/// The speed to set with `IOSSIOSPEED` (IOSerialFamily's ioss.h) after `tcsetattr`, or nothing where
+/// `macos_termios_of` carries the speed itself. Which speeds the adapter can make is its driver's matter.
+priv fn macos_speed_to_set_after(settings: Settings) -> Option<u64> {
+    if macos_termios_speed(settings.baud) { .None } else { .Some(settings.baud.to_u64()) }
+}
+
+priv fn macos_data_flag(settings: Settings) -> u32 {
+    match settings.data_bits { .Five => MACOS_CS5, .Six => MACOS_CS6, .Seven => MACOS_CS7, .Eight => MACOS_CS8 }
+}
+/// Mark and space have no flags here: `refused_on_macos` keeps them from the port.
+priv fn macos_parity_flags(settings: Settings) -> u32 {
+    match settings.parity {
+        .None => 0,
+        .Even | .Mark | .Space => MACOS_PARENB,
+        .Odd => MACOS_PARENB | MACOS_PARODD,
+    }
+}
+priv fn macos_stop_flag(settings: Settings) -> u32 {
+    match settings.stop_bits { .One => 0, .Two => MACOS_CSTOPB }
+}
+priv fn macos_rts_cts_flags(settings: Settings) -> u32 {
+    match settings.flow { .RtsCts => MACOS_CCTS_OFLOW | MACOS_CRTS_IFLOW, .None | .XonXoff => 0 }
+}
+priv fn macos_xon_xoff_flags(settings: Settings) -> u32 {
+    match settings.flow { .XonXoff => MACOS_IXON | MACOS_IXOFF, .None | .RtsCts => 0 }
+}
+priv fn macos_input_check_flags(settings: Settings) -> u32 {
+    match settings.line_errors {
+        .Zero => if settings.parity == Parity.None { 0 } else { MACOS_INPCK },
+        .Marked => MACOS_PARMRK | MACOS_INPCK,
+    }
+}
+
+/// A speed is a `speed_t` of 8 octets.
+priv fn put_macos_speed(mut octets: [u8], at: u64, speed: u32) requires at + 8 <= octets.len {
+    put_u32(mut octets, at, speed)
+    put_u32(mut octets, at + 4, 0)
+}
+
+/// Raw mode with `settings`, `CLOCAL` and `CREAD` on, `VMIN` and `VTIME` 0. The flag words are 8 octets each; no flag
+/// used here is in their upper half. The start and stop characters are there also without XON/XOFF, since the driver
+/// is handed them at every `tcsetattr`.
+priv fn macos_termios_of(settings: Settings) -> [u8; 72] {
+    let octets: [u8; 72] = [0; 72]
+    put_u32(mut octets, MACOS_AT_IFLAG, macos_input_check_flags(settings) | macos_xon_xoff_flags(settings))
+    let shape = macos_data_flag(settings) | macos_parity_flags(settings) | macos_stop_flag(settings)
+    let hang_up = if settings.hang_up_on_close { MACOS_HUPCL } else { 0 }
+    let control = MACOS_CREAD | MACOS_CLOCAL | shape | macos_rts_cts_flags(settings) | hang_up
+    put_u32(mut octets, MACOS_AT_CFLAG, control)
+    octets[MACOS_AT_VSTART] = START
+    octets[MACOS_AT_VSTOP] = STOP
+    let speed = if macos_termios_speed(settings.baud) { settings.baud } else { MACOS_STAND_IN_SPEED }
+    put_macos_speed(mut octets, MACOS_AT_ISPEED, speed)
+    put_macos_speed(mut octets, MACOS_AT_OSPEED, speed)
+    octets
+}
+
+/// The first setting that macOS has no way to do, to be asked before the port is set. Its headers name no flag for
+/// mark or space parity, and IOSerialBSDClient hands the drivers none, odd or even only. A speed of 0 would hang up.
+priv fn refused_on_macos(settings: Settings) -> Option<Setting> {
+    if settings.baud == 0 || settings.baud > MACOS_MAX_SPEED { return .Some(Setting.Speed) }
+    match settings.parity {
+        .Mark | .Space => .Some(Setting.Parity),
+        .None | .Even | .Odd => .None,
+    }
+}
+
+/// The first setting that macOS, which now reports `octets`, did not take. To be asked after `IOSSIOSPEED`. The speed
+/// may be off by as much as on Linux. After `IOSSIOSPEED` the number reported is the one that was asked for: it says
+/// nothing about what the adapter's clock makes of it.
+priv fn refused_macos_setting(wanted: Settings, octets: [u8]) -> Option<Setting>
+    requires octets.len == MACOS_TERMIOS_LEN
+{
+    let low = u32_at(octets, MACOS_AT_OSPEED).to_u64()
+    let speed = low | (u32_at(octets, MACOS_AT_OSPEED + 4).to_u64() << 32)
+    let baud = wanted.baud.to_u64()
+    let off = if speed > baud { speed - baud } else { baud - speed }
+    // `off > baud` first: a huge number would overflow the product.
+    if off > baud || off * 100 > baud * SPEED_TOLERANCE_PERCENT { return .Some(Setting.Speed) }
+    let flags = u32_at(octets, MACOS_AT_CFLAG)
+    if flags & MACOS_CSIZE != macos_data_flag(wanted) { return .Some(Setting.DataBits) }
+    let parity = flags & (MACOS_PARENB | MACOS_PARODD)
+    let marked_bit = wanted.parity == Parity.Mark || wanted.parity == Parity.Space
+    if marked_bit || parity != macos_parity_flags(wanted) { return .Some(Setting.Parity) }
+    if flags & MACOS_CSTOPB != macos_stop_flag(wanted) { return .Some(Setting.StopBits) }
+    let wires = flags & (MACOS_CCTS_OFLOW | MACOS_CRTS_IFLOW | MACOS_CDTR_IFLOW)
+    let software = u32_at(octets, MACOS_AT_IFLAG) & (MACOS_IXON | MACOS_IXOFF)
+    if wires != macos_rts_cts_flags(wanted) || software != macos_xon_xoff_flags(wanted) {
+        return .Some(Setting.FlowControl)
+    }
+    // Without marks INPCK is not judged, as on Linux.
+    let marking = u32_at(octets, MACOS_AT_IFLAG) & (MACOS_PARMRK | MACOS_INPCK)
+    let marks_taken = match wanted.line_errors {
+        .Zero => marking & MACOS_PARMRK == 0,
+        .Marked => marking == MACOS_PARMRK | MACOS_INPCK,
+    }
+    if !marks_taken { return .Some(Setting.LineErrors) }
+    if wanted.hang_up_on_close && flags & MACOS_HUPCL == 0 { return .Some(Setting.HangUpOnClose) }
+    .None
+}

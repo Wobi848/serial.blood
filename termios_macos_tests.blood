@@ -1,0 +1,225 @@
+namespace serial
+
+// The numbers here are those of xnu's bsd/sys/termios.h, written out a second time on purpose.
+
+// struct termios on arm64: four flag words of 8 octets, c_cc[20], 4 octets of padding, c_ispeed, c_ospeed.
+priv const M_IFLAG: u64 = 0
+priv const M_CFLAG: u64 = 16
+priv const M_CC: u64 = 32
+priv const M_ISPEED: u64 = 56
+priv const M_OSPEED: u64 = 64
+
+/// A number in 8 octets, little-endian.
+priv fn set_long(mut octets: [u8], at: u64, value: u64) requires at + 8 <= octets.len {
+    for index in 0..8 { octets[at + index] = ((value >> (8 * index.to_u32())) & 0xff).to_u8() }
+}
+
+/// What macOS reports that took `settings` and then runs at `speed`.
+priv fn macos_reported(settings: Settings, speed: u64) -> [u8; 72] {
+    let octets = macos_termios_of(settings)
+    set_long(mut octets, M_ISPEED, speed)
+    set_long(mut octets, M_OSPEED, speed)
+    octets
+}
+
+priv fn macos_judged(wanted: Settings, taken: Settings) -> Option<Setting> {
+    refused_macos_setting(wanted, macos_reported(taken, wanted.baud.to_u64()))
+}
+
+priv fn macos_refused_speed(wanted: u32, taken: u64) -> bool {
+    let settings = Settings { baud: wanted }
+    refused_macos_setting(settings, macos_reported(settings, taken)) == .Some(Setting.Speed)
+}
+
+test "macOS: 9600 8N1 is these 72 octets" {
+    let expected: [u8; 72] = [
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0x00, 0x8b, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x11, 0x13, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0,
+        0x80, 0x25, 0, 0, 0, 0, 0, 0,
+        0x80, 0x25, 0, 0, 0, 0, 0, 0,
+    ]
+    assert macos_termios_of(Settings { baud: 9600 }) == expected
+}
+
+test "macOS: 115200 7E2 with XON/XOFF, marks and hang-up is these 72 octets" {
+    let settings = Settings { baud: 115200, data_bits: .Seven, parity: .Even, stop_bits: .Two, flow: .XonXoff,
+        line_errors: .Marked, hang_up_on_close: true }
+    let expected: [u8; 72] = [
+        0x18, 0x06, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0x00, 0xde, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x11, 0x13, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0,
+        0x00, 0xc2, 0x01, 0, 0, 0, 0, 0,
+        0x00, 0xc2, 0x01, 0, 0, 0, 0, 0,
+    ]
+    assert macos_termios_of(settings) == expected
+}
+
+test "macOS: 19200 5O1 with RTS/CTS is these 72 octets" {
+    let settings = Settings { baud: 19200, data_bits: .Five, parity: .Odd, flow: .RtsCts }
+    let expected: [u8; 72] = [
+        0x10, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0x00, 0xb8, 0x03, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x11, 0x13, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0,
+        0x00, 0x4b, 0, 0, 0, 0, 0, 0,
+        0x00, 0x4b, 0, 0, 0, 0, 0, 0,
+    ]
+    assert macos_termios_of(settings) == expected
+}
+
+test "macOS: every data bits and stop bits have their place in c_cflag" {
+    let cases: [(DataBits, u8); 4] = [(.Five, 0x88), (.Six, 0x89), (.Seven, 0x8a), (.Eight, 0x8b)]
+    for (data_bits, high) in cases {
+        let one = macos_termios_of(Settings { baud: 9600, data_bits })
+        assert one[M_CFLAG + 1] == high
+        let two = macos_termios_of(Settings { baud: 9600, data_bits, stop_bits: .Two })
+        assert two[M_CFLAG + 1] == high | 0x04
+    }
+}
+
+test "macOS: termios takes the speeds of the table of IOSerialBSDClient" {
+    let table: [u32; 25] = [50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800, 7200, 9600, 14400, 19200,
+        28800, 38400, 57600, 76800, 115200, 230400, 460800, 921600, 1_843_200]
+    for baud in table {
+        let settings = Settings { baud }
+        assert macos_speed_to_set_after(settings) == .None
+        assert u32_at(macos_termios_of(settings), M_OSPEED) == baud
+        assert u32_at(macos_termios_of(settings), M_ISPEED) == baud
+    }
+}
+
+test "macOS: any other speed stays out of the struct and is set afterwards" {
+    // 19001 and 57000 are in the table too, but stand there for 19200 and 57600.
+    for baud in [1u32, 9601, 19001, 31250, 57000, 250_000, 1_000_000, 2_000_000, 2_147_483_647] {
+        let settings = Settings { baud }
+        assert macos_speed_to_set_after(settings) == .Some(baud.to_u64())
+        assert u32_at(macos_termios_of(settings), M_ISPEED) == 9600
+        assert u32_at(macos_termios_of(settings), M_OSPEED) == 9600
+    }
+}
+
+test "macOS: mark and space parity are refused before the port is set" {
+    for parity in [Parity.Mark, Parity.Space] {
+        assert refused_on_macos(Settings { baud: 9600, parity }) == .Some(Setting.Parity)
+    }
+    for parity in [Parity.None, Parity.Even, Parity.Odd] {
+        assert refused_on_macos(Settings { baud: 9600, parity, line_errors: .Marked, hang_up_on_close: true }) == .None
+    }
+}
+
+test "macOS: 0 baud and a speed whose half bits do not fit 32 bits are refused before the port is set" {
+    for baud in [0u32, 2_147_483_648, 4_294_967_295] {
+        assert refused_on_macos(Settings { baud }) == .Some(Setting.Speed)
+    }
+    assert refused_on_macos(Settings { baud: 1 }) == .None
+    assert refused_on_macos(Settings { baud: 2_147_483_647 }) == .None
+    assert refused_on_macos(Settings { baud: 0, parity: .Mark }) == .Some(Setting.Speed)
+}
+
+test "macOS: mark and space parity are never taken as set" {
+    for parity in [Parity.Mark, Parity.Space] {
+        let wanted = Settings { baud: 9600, parity }
+        assert macos_judged(wanted, wanted) == .Some(Setting.Parity)
+    }
+}
+
+/// Every combination of data bits, parity, stop bits and flow control that macOS can do.
+priv fn macos_shapes() -> Vec<Settings> {
+    let all: Vec<Settings> = []
+    for settings in shapes(9600) {
+        if refused_on_macos(settings) == .None { all.push(settings) }
+    }
+    all
+}
+
+test "macOS: the first flag that differs names the setting: data bits, parity, stop bits, flow control" {
+    let all = macos_shapes()
+    assert all.len() == 72
+    for wanted in all {
+        for taken in all {
+            let expected: Option<Setting> = if wanted.data_bits != taken.data_bits {
+                .Some(Setting.DataBits)
+            } else if wanted.parity != taken.parity {
+                .Some(Setting.Parity)
+            } else if wanted.stop_bits != taken.stop_bits {
+                .Some(Setting.StopBits)
+            } else if wanted.flow != taken.flow {
+                .Some(Setting.FlowControl)
+            } else {
+                .None
+            }
+            assert macos_judged(wanted, taken) == expected
+        }
+    }
+}
+
+test "macOS: flow control by DTR, or one half of RTS/CTS or XON/XOFF, is not what was asked" {
+    let plain = Settings { baud: 9600 }
+    // CCTS_OFLOW, CRTS_IFLOW and CDTR_IFLOW: bits 16, 17 and 18.
+    for bits in [0x01u8, 0x02, 0x04] {
+        let octets = macos_termios_of(plain)
+        octets[M_CFLAG + 2] = bits
+        assert refused_macos_setting(plain, octets) == .Some(Setting.FlowControl)
+    }
+    let wired = Settings { baud: 9600, flow: .RtsCts }
+    for bits in [0x01u8, 0x02, 0x07] {
+        let octets = macos_termios_of(wired)
+        octets[M_CFLAG + 2] = bits
+        assert refused_macos_setting(wired, octets) == .Some(Setting.FlowControl)
+    }
+    let software = Settings { baud: 9600, flow: .XonXoff }
+    for bits in [0x02u8, 0x04] {
+        let octets = macos_termios_of(software)
+        octets[M_IFLAG + 1] = bits
+        assert refused_macos_setting(software, octets) == .Some(Setting.FlowControl)
+    }
+}
+
+test "macOS: marks that are missing, or there without being asked for, name the line errors" {
+    let zero = Settings { baud: 9600, parity: .Even }
+    let marked = Settings { baud: 9600, parity: .Even, line_errors: .Marked }
+    assert macos_judged(zero, zero) == .None
+    assert macos_judged(marked, marked) == .None
+    assert macos_judged(zero, marked) == .Some(Setting.LineErrors)
+    assert macos_judged(marked, zero) == .Some(Setting.LineErrors)
+}
+
+test "macOS: a lost HUPCL is refused when it was asked for, a kept one is not" {
+    let plain = Settings { baud: 9600 }
+    let lowering = Settings { baud: 9600, hang_up_on_close: true }
+    assert macos_judged(lowering, plain) == .Some(Setting.HangUpOnClose)
+    assert macos_judged(plain, lowering) == .None
+    assert macos_judged(lowering, lowering) == .None
+}
+
+test "macOS: after IOSSIOSPEED the speed is judged by ospeed, up to 2 percent off" {
+    assert !macos_refused_speed(250_000, 250_000)
+    assert !macos_refused_speed(250_000, 255_000)
+    assert !macos_refused_speed(250_000, 245_000)
+    assert macos_refused_speed(250_000, 255_001)
+    assert macos_refused_speed(250_000, 244_999)
+    assert macos_refused_speed(250_000, 9600)
+    assert macos_refused_speed(250_000, 0)
+    // A number that needs more than 32 bits is not cut off.
+    assert macos_refused_speed(9600, 0x1_0000_2580)
+    assert macos_refused_speed(9600, 18_446_744_073_709_551_615)
+    let settings = Settings { baud: 250_000 }
+    let octets = macos_reported(settings, 250_000)
+    set_long(mut octets, M_ISPEED, 1)
+    assert refused_macos_setting(settings, octets) == .None
+}
+
+test "macOS: a wrong speed is named before wrong flags" {
+    let wanted = Settings { baud: 9600 }
+    let taken = Settings { baud: 9600, data_bits: .Seven, parity: .Odd }
+    assert refused_macos_setting(wanted, macos_reported(taken, 19200)) == .Some(Setting.Speed)
+}
