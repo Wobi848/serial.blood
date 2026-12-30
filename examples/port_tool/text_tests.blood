@@ -62,7 +62,7 @@ test "a port is listed with its vendor and product number beside the name" {
 }
 
 test "every error has its sentence, and Denied names the group dialout" {
-    assert sentence(.Denied, "/dev/x").contains("dialout")
+    assert sentence_for(.Denied, "/dev/x", false).contains("dialout")
     let errors: Vec<serial.Error> = [
         .NotFound, .Denied, .InUse, .NotSerial, .Unsupported, .Refused { setting: .Parity }, .Disconnected,
         .WriteTimeout { written: 7 }, .System { code: 71 },
@@ -78,6 +78,14 @@ test "every error has its sentence, and Denied names the group dialout" {
     assert sentence(.Refused { setting: .LineErrors }, "/dev/x") == "The driver of /dev/x does not take this way of reporting line errors."
     assert sentence(.Refused { setting: .HangUpOnClose }, "/dev/x") == "The driver of /dev/x does not take this hang-up on close."
     assert sentence(.Refused { setting: .Rs485 }, "/dev/x") == "The driver of /dev/x does not take this RS-485 mode."
+}
+
+test "the sentences of Windows name no Linux group and say how a port is named there" {
+    assert sentence_for(.Denied, "COM3", true) == "Windows denied access to COM3."
+    assert sentence_for(.InUse, "COM3", true).contains("the same for both")
+    assert sentence_for(.InUse, "/dev/x", false) == "Another program has /dev/x open."
+    assert sentence_for(.NotSerial, "3", true).ends_with("like COM3.")
+    assert sentence_for(.NotSerial, "/dev/null", false) == "/dev/null is not a serial port."
 }
 
 test "a bad octet stands at its place with a mark before it" {

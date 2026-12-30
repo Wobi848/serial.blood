@@ -208,23 +208,19 @@ priv fn closed_waiting(first: str, second: str, discard: bool) -> Finding
     let written = try {
         clear(mut a)?
         clear(mut b)?
+        let writing = std.perf.now_ns()
         a.write(octets.view_of(), MARGIN_NS)?
+        std.perf.now_ns() - writing
     }
     let start = std.perf.now_ns()
     let discarded: Result<(), serial.Error> = if discard { try a.discard_output() } else { .Ok(()) }
     a.close()
     let taken_ns = std.perf.now_ns() - start
-    blame(first, move written)?
+    let write_ns = blame(first, move written)?
     blame(first, move discarded)?
     // What the adapter held already, or what the driver would not drop, must not reach the next step.
     blame(second, try clear(mut b))?
-    let outcome: Option<str> = if discard {
-        after_discard(taken_ns, computed_ns)
-    } else if closes_in_time(taken_ns, computed_ns) {
-        .Some("")
-    } else {
-        .None
-    }
+    let outcome = close_outcome(discard, taken_ns, write_ns, computed_ns)
     let passed = outcome.is_some()
     let verdict = match outcome { .Some(said) => if said == "" { "" } else { ": $said" }, .None => ": close hangs" }
     Finding {

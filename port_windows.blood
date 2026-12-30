@@ -1,7 +1,9 @@
-/// What `Port` asks of Windows. Translated on Linux and tested there against a stand-in for the calls; it has not
-/// been linked or run on Windows. The way of reading and writing is that of a trial which did run there with a CH340
-/// and an adapter on `usbser`: a handle without `FILE_FLAG_OVERLAPPED`, so that the kernel writes to no memory after
-/// a call has returned, and the time limits of `SetCommTimeouts`.
+/// What `Port` asks of Windows. Tested against a stand-in for the calls. Built on Windows by CI and run on Windows 11
+/// with a CH343 and a CH340, both with WCH's drivers: open, set, read, write, drain, discard and close. Unplugging,
+/// flow control and a stopped line at close were not tried, nor was `usbser` with this library.
+/// The way of reading and writing is that of a trial which ran there with a CH340 and an adapter on `usbser`: a handle
+/// without `FILE_FLAG_OVERLAPPED`, so that the kernel writes to no memory after a call has returned, and the time
+/// limits of `SetCommTimeouts`.
 namespace serial
 
 priv const GENERIC_READ_WRITE: u32 = 0xC000_0000
@@ -107,7 +109,7 @@ priv layer WinCalls.Kernel: WinCalls needs { System } {
         // struct COMSTAT: flags, cbInQue, cbOutQue.
         let status: [u8; 12] = [0; 12]
         if System.clear_comm_error(handle, mut errors, mut status) == 0 { fail windows_failure() }
-        u32_at(status, 8).to_u64()
+        u32_at(status, COMSTAT_AT_OUT_QUEUE).to_u64()
     }
     fn sleep(ms: u32) { System.sleep(ms) }
 }

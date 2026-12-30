@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+Windows. The names of 0.2.0 are unchanged, and on Linux the library does what it did. On Windows 11 it was run with a
+CH343 and a CH340, both with WCH's drivers, joined to each other; what that showed and what not is in
+[docs/concept.md](docs/concept.md).
+
+- Ports on Windows (`COM3` or `\\.\COM12`) can be opened, set, read, written, drained, discarded and closed.
+- `list_ports` lists the ports on Linux and on Windows, there with USB vendor and product number and, where the adapter
+  has one, the serial number. It needs `System` besides `std.sys.Fs`. There are two functions because `list`, published
+  as needing only `std.sys.Fs`, keeps its signature, and Windows is asked through `System`: `list` is `Unsupported`
+  there.
+- Control lines, waiting octets and break. Of these only `set_rts` and `set_dtr` were run with the adapters, their
+  effect on the pins was not seen; `input_lines`, `input_waiting`, `output_waiting` and `set_break` were not tried.
+- On Windows `LineErrors.Marked` and `hang_up_on_close` are `Refused`, the RS-485 mode is `Unsupported`, and so is
+  `set_rts` while the flow control is `RtsCts`. A driver that refuses the settings as a whole gives `System` with code
+  87, and code 31 while setting a port is `System { code: 31 }`.
+- On Windows "access denied" at open is `InUse`, so `open` does not give `Denied` there; `list_ports` can, for the
+  same code 5.
+- On Windows the port is opened with DTR and RTS asserted, and `Port.change` asks for a released DTR or RTS to stay
+  released (not tried on adapters).
+- On Windows `write` comes back only when nearly everything has been sent, so a very short `timeout_ns` can fail there.
+  The limit counts per piece, and a limit of 0 becomes 1 ms, since 0 would mean no limit there. `written` of
+  `WriteTimeout` can be too small: `usbser` does not say what went out before error 121 (seen in a trial before this
+  library).
+- `port_tool`: runs on Windows with COM names; `list` uses `list_ports`; `listen` shows the octets without marks where
+  marking is refused, and says so; `pair` says when `write` had waited for the line before `close`.
+- CI translates the example for Windows on Linux, and checks, tests and builds on Windows; the program is kept as the
+  artifact `port_tool-windows`.
+
+### What you may have to change
+
+- A program that uses ports or `list` is now refused when it is translated for macOS, which was never supported;
+  before, it was translated with the numbers of Linux.
+
 ## 0.2.0
 
 More of what a serial port can do. Pre-alpha, Linux only. Tested on x86-64 with the same CH343 and CH340 RS-485 adapters

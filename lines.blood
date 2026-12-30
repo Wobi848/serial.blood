@@ -45,8 +45,10 @@ pub fn Port.set_rts(mut port: Port, on: bool) needs { System } fails { Error } {
 /// the driver or adapter does otherwise.
 ///
 /// On Windows the port is opened with DTR and RTS asserted (RTS not with `RtsCts`, where it follows the flow control).
-/// `change` asks again for what was set here and with `set_rts`, so that a released line is not raised, not even for a
-/// moment. What `close` does to the lines is not known. Setting and reading lines were not tried on adapters there.
+/// `change` asks again for what was set here and with `set_rts`, so that a released line is asked to stay released;
+/// what a driver does with that was not tried. What `close` does to the lines is not known. A CH343 and a CH340 with
+/// WCH's drivers accepted `set_rts` and `set_dtr` there; nothing was wired to the pins, so their effect was not seen.
+/// `input_lines` was not tried there.
 pub fn Port.set_dtr(mut port: Port, on: bool) needs { System } fails { Error } {
     if std.os.target() is .Windows {
         windows_set_line(mut port, .Dtr, on)?

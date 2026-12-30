@@ -9,8 +9,8 @@ pub enum Setting { Speed, DataBits, Parity, StopBits, FlowControl, Rs485, LineEr
 pub enum Error {
     /// There is no such port, or its adapter is gone.
     NotFound
-    /// The user may not open the port. On most Linux systems it takes the group `dialout` or `uucp`. Windows does not
-    /// give this: see `InUse`.
+    /// The user may not open the port. On most Linux systems it takes the group `dialout` or `uucp`. On Windows `open`
+    /// does not give this (see `InUse`); `list_ports` can.
     Denied
     /// Another program (or this one) has the port open for itself. Windows says "access denied" (5) for this and for a
     /// missing right alike; it is taken for this, since there every user may usually open a port.

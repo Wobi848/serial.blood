@@ -38,7 +38,8 @@ pub fn list() -> Vec<PortInfo> needs { std.sys.Fs } fails { Error } {
 }
 
 /// On Linux exactly what `list` gives, and fails as it does. On Windows the COM ports, in the same order, without
-/// opening one. Translated on Linux and tested there against a stand-in for the calls; not linked or run on Windows.
+/// opening one. On Windows 11 it named a CH343 and a CH340 (WCH's drivers) with their numbers and the serial number of
+/// the CH343, and left out two entries of adapters that were not plugged in.
 ///
 /// The ports are those of the present devices of the class Ports, and every further COM name among the DOS device
 /// names or in the registry (`SERIALCOMM`), which has no names or numbers. LPT ports are left out.

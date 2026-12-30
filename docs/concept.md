@@ -11,7 +11,7 @@ MS/TP in `bacnet.blood` and later `modbus.blood`; it knows nothing of either.
 
 - Everything is written in Blood: no C code, no other program called for help. The calls of the operating system are
   declared in Blood (`ffi` in `package.blood`); this is the only place that needs them, so that the libraries on top stay free.
-- No call hangs. The port is opened and used non-blocking; every wait has a limit of the caller's choice. The
+- No call hangs. Every wait has a limit of the caller's choice (on Linux the port is opened and used non-blocking). The
   exceptions wait for the line: `drain` and `set_break(true)` take as long as the octets take, and so does `close`
   with output waiting (the kernel gives up after its own time, usually 30 s). With flow control the other end can stop
   the line: then `drain` and `set_break(true)` can wait forever, and `close` until the kernel gives up.
@@ -38,6 +38,12 @@ MS/TP in `bacnet.blood` and later `modbus.blood`; it knows nothing of either.
 - Mark and space parity, 5 and 6 data bits, marked errors and breaks, hang-up on close.
 - The USB vendor and product number in the list of ports.
 
+## Version 0.3.0 (Windows)
+
+- Open, set, change, read, write, drain, discard and close a COM port; control lines, waiting octets and break.
+- `list_ports` for Linux and Windows.
+- `port_tool` on Windows.
+
 ## Decided
 
 - **`struct termios2` with `BOTHER`** instead of the older call: the speed is a number, so 76800 and 250000 work.
@@ -60,6 +66,23 @@ MS/TP in `bacnet.blood` and later `modbus.blood`; it knows nothing of either.
   without the mode from one with the mode off.
 - **Marks are the kernel's (`PARMRK`)**, taken apart by a pure `MarkDecoder`. It cannot be copied: two copies would each
   know only a part of what arrived.
+
+For Windows:
+
+- **A handle without `FILE_FLAG_OVERLAPPED`, and the time limits of `SetCommTimeouts`:** a read returns as soon as
+  something is there, or with nothing after the limit. The kernel then writes to no memory after a call has returned.
+- **`write` goes out in pieces**, each one call that cannot be cut short, so that its length follows the speed and the
+  limit.
+- **`close` watches the driver's queue for up to 30 s** and throws away what is left then: flushing and closing could
+  wait for a stopped line for ever.
+- **The calls sit behind private services**, so that order, errors and pieces are tested on every system against a
+  stand-in. Blood allows `@target` only on foreign operations and tests, so the private functions are `linux_x` and
+  `windows_x`, chosen by `std.os.target()`. Linux can translate for Windows but not link.
+- **What Windows cannot do is refused:** `Marked` and `hang_up_on_close` are `Refused`, the RS-485 mode is
+  `Unsupported`.
+- **"Access denied" at open is `InUse`:** Windows says it for a port in use and for a missing right alike.
+- **The list is `list_ports`,** from SetupAPI, the DOS device names and `SERIALCOMM`. `list` keeps needing only
+  `std.sys.Fs` and is `Unsupported` on Windows.
 
 ## Later
 
@@ -92,7 +115,30 @@ For 0.2.0, on the same two adapters in both directions:
 - `XonXoff` stopped neither adapter: 11 octets written after 0x13 had arrived went out at once. The CH340 sent with `RtsCts`
   while CTS was off.
 
+On Windows, before the library, a trial (branch `windows-trial`) opened, set, read and wrote with a CH340 and a CH343:
+9600 to 115200 baud with 76800, 8N1, 8E1 and 8O1, 256 of 256 octets the same in both directions.
+
+With the library, built by CI and run on Windows 11, the same two adapters, both with WCH's drivers, joined to each
+other:
+
+- `list_ports` named both, with their numbers and the serial number of the CH343, and left out two entries of adapters
+  that were not plugged in.
+- `port_tool pair` passed all steps: 1200, 9600, 19200, 38400, 76800 and 115200 baud 8N1, and 8E1, 8O1, 8N2 and 7E1 at
+  38400, 384 or 1536 octets each way, no error.
+- From 9600 baud up the time on the line was within 6 ms of the computed one: the pieces of `write` leave no gaps that
+  add up to more.
+- A wrong parity arrived unchanged (255 of 255) and was not reported.
+- 10000 octets at 38400 baud without error; `write` came back after 2584.5 ms of 2604.2 computed.
+- `drain` at 9600 baud came back 36 ms before the computed 1000 ms.
+- `close` after 4000 octets at 9600 baud took 57 ms, since `write` had waited. Both ports opened again.
+- `set_rts` and `set_dtr` were accepted by both drivers; the pins are not wired, so their effect was not seen. The
+  RS-485 mode is `Unsupported`.
+
 ## Not shown yet
+
+On Windows, with this library: unplugging, flow control, breaks, marked errors (the library refuses them), reading the
+input lines, `input_waiting` and `output_waiting`, what happens to the lines and to a stopped line at `close`, FTDI and
+`usbser`.
 
 - Control lines and `hang_up_on_close` on the wires: both adapters took every call, but nothing was joined to the pins.
 - Flow control that stops a line, and a mark for an error or break: neither adapter did either (see above).

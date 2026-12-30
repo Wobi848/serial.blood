@@ -1,5 +1,5 @@
-/// The waiting octets on Windows, from the `COMSTAT` of `ClearCommError`. Translated on Linux and tested there against
-/// a stand-in for the call; not linked or run on Windows, nor tried on adapters.
+/// The waiting octets on Windows, from the `COMSTAT` of `ClearCommError`. Tested against a stand-in for the call.
+/// Linked on Windows; `input_waiting` and `output_waiting` were not tried on adapters there.
 namespace serial
 
 priv const COMSTAT_AT_IN_QUEUE: u64 = 4

@@ -55,5 +55,9 @@ priv fn show_lines(path: str) needs { serial.System, std.sys.Clock, std.sys.Poll
         }
         say("$name ${on_off(on)}: $after")?
     }
-    say(rs485_text(try port.rs485())?)?
+    if std.os.target() is .Windows {
+        say("RS-485 mode: not offered on Windows.")?
+    } else {
+        say(rs485_text(try port.rs485())?)?
+    }
 }
