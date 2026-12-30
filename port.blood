@@ -1,4 +1,4 @@
-/// An open serial port. Linux only.
+/// An open serial port: on Linux, and on Windows, where this library has been translated but not linked or run.
 namespace serial
 
 /// The calls of the operating system, declared in Blood. Provide it once around the code that uses ports:
@@ -19,6 +19,30 @@ pub shareable extern service System {
     priv fn ioctl_octets(fd: i32, request: u64, ...@ptr mut argument: [u8]) -> i32 fails { std.os.Errno } = "ioctl";
     @target(os: "linux")
     priv fn ioctl_number(fd: i32, request: u64, ...number: u64) -> i32 fails { std.os.Errno } = "ioctl";
+    @target(os: "windows")
+    priv fn create_file(@ptr path: [u16], access: u32, share: u32, security: u64, creation: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
+    @target(os: "windows")
+    priv fn close_handle(handle: u64) -> i32 = "CloseHandle";
+    @target(os: "windows")
+    priv fn last_error() -> u32 = "GetLastError";
+    @target(os: "windows")
+    priv fn read_file(handle: u64, @ptr mut into: [u8], length: u32, mut done: u32, overlapped: u64) -> i32 = "ReadFile";
+    @target(os: "windows")
+    priv fn write_file(handle: u64, @ptr octets: [u8], length: u32, mut done: u32, overlapped: u64) -> i32 = "WriteFile";
+    @target(os: "windows")
+    priv fn flush_file_buffers(handle: u64) -> i32 = "FlushFileBuffers";
+    @target(os: "windows")
+    priv fn get_comm_state(handle: u64, @ptr mut dcb: [u8]) -> i32 = "GetCommState";
+    @target(os: "windows")
+    priv fn set_comm_state(handle: u64, @ptr dcb: [u8]) -> i32 = "SetCommState";
+    @target(os: "windows")
+    priv fn set_comm_timeouts(handle: u64, @ptr timeouts: [u32]) -> i32 = "SetCommTimeouts";
+    @target(os: "windows")
+    priv fn purge_comm(handle: u64, what: u32) -> i32 = "PurgeComm";
+    @target(os: "windows")
+    priv fn clear_comm_error(handle: u64, mut errors: u32, @ptr mut status: [u8]) -> i32 = "ClearCommError";
+    @target(os: "windows")
+    priv fn sleep(ms: u32) = "Sleep";
 }
 
 /// An open port, held by one owner until `close`.
@@ -28,12 +52,19 @@ pub linear struct Port {
     /// For the `HANDLE` of Windows; 0 on Linux.
     priv handle: u64
     priv settings: Settings
-    /// The queues that Linux waits on, at `READABLE` and `WRITABLE`. Windows is to have none.
+    /// What `SetCommTimeouts` was last given on Windows; zeros on Linux.
+    priv timeouts: [u32; 5]
+    /// The queues that Linux waits on, at `READABLE` and `WRITABLE`. Windows has none.
     priv queues: Vec<std.sys.Poller>
 }
 
 /// Opens the port at `path` (such as `/dev/ttyUSB0`) for this program alone and sets it. What arrived before is
 /// thrown away. Never waits for a modem, and never makes the port the controlling terminal of the program.
+///
+/// On Windows `path` is a COM port such as `COM3` or `\\.\COM12`; other text is `NotSerial` and no file is opened.
+/// `Marked` and `hang_up_on_close` are `Refused`. A driver that refuses the settings as a whole gives `System` with
+/// code 87 (or, as is said of some, 31), which does not say which one it did not like. With flow control the limits `XonLim` 2048 and `XoffLim`
+/// 512 are asked for, which were not tried: a driver that cannot do them would show in this way.
 pub fn open(path: str, settings: Settings) -> Port needs { System, std.sys.Poll } fails { Error } {
     if std.os.target() is .Windows { windows_open(path, settings)? } else { linux_open(path, settings)? }
 }
@@ -49,6 +80,7 @@ pub fn Port.change(mut port: Port, settings: Settings) needs { System } fails { 
 
 /// Appends what arrived to `into`, at most 4096 octets, and returns how many; waits up to `timeout_ns` for the first
 /// one and returns 0 when none came. A message may arrive in several pieces.
+/// On Windows it is not known whether a read notices that the adapter was unplugged.
 pub fn Port.read(mut port: Port, mut into: std.bytes.Bytes, timeout_ns: u64) -> u64 needs { System, std.sys.Poll } fails { Error } {
     let deadline = deadline_after(timeout_ns)
     if std.os.target() is .Windows {
@@ -66,29 +98,66 @@ priv fn deadline_after(timeout_ns: u64) -> u64 {
 
 /// Hands all of `octets` to the port; fails with `WriteTimeout` when it takes nothing for `timeout_ns`. The octets
 /// may still be on their way when this returns: see `drain`.
+///
+/// On Windows the octets go out in pieces, one call each that cannot be cut short; gaps between them were not tried.
+/// A call comes back only when nearly all of its piece has been sent (measured: 480 octets, 500 ms on the line, back
+/// after 430 ms), on Linux at once: a `timeout_ns` shorter than the time a piece (at least 16 octets) takes fails
+/// there. With `usbser` the limit counts per piece: a stop by the other end within a piece that lasts longer than what
+/// is left ends in `WriteTimeout`. Its `written` can then be too small: 0 and error 121 although 288 had gone out
+/// (measured), so do not write the rest again as if it had not. A CH340 reported the 288; with a driver like it
+/// `WriteTimeout` can take up to twice `timeout_ns` after the line stopped.
 pub fn Port.write(mut port: Port, octets: [u8], timeout_ns: u64) needs { System, std.sys.Poll } fails { Error } {
     let written: u64 = 0
     let deadline = deadline_after(timeout_ns)
     while written < octets.len {
         // Read before the write: after the deadline the port is tried once more.
         let expired = std.perf.now_ns() >= deadline
-        let count = if std.os.target() is .Windows {
-            windows_write_now(mut port, octets[written..octets.len])?
+        let taken = if std.os.target() is .Windows {
+            windows_write_now(mut port, octets[written..octets.len], deadline)?
         } else {
-            linux_write_now(mut port, octets[written..octets.len])?
+            Written { count: linux_write_now(mut port, octets[written..octets.len])?, gave_up: false }
         }
-        if count > 0 {
-            written += count
-            deadline = deadline_after(timeout_ns)
-        } else if expired {
-            fail Error.WriteTimeout { written }
-        } else {
-            if std.os.target() is .Windows {
-                windows_wait_room(mut port, deadline)?
-            } else {
-                linux_wait_room(mut port, deadline)?
+        match after_write(written, taken, expired) {
+            .Took(total) => {
+                written = total
+                deadline = deadline_after(timeout_ns)
+            }
+            .TimedOut(total) => { fail Error.WriteTimeout { written: total } }
+            .NoRoom => {
+                if std.os.target() is .Windows {
+                    windows_wait_room(mut port, deadline)
+                } else {
+                    linux_wait_room(mut port, deadline)?
+                }
             }
         }
+    }
+}
+
+/// What one call that writes did.
+@derive(Copy)
+priv struct Written {
+    priv count: u64
+    /// The limit ran out and the driver does not say what went out: nothing may be written again.
+    priv gave_up: bool
+}
+
+/// What `write` does after a call. `Took` and `TimedOut` carry the octets that were taken in all.
+@derive(Copy, Eq, Show)
+priv enum AfterWrite { Took(u64), NoRoom, TimedOut(u64) }
+
+/// What follows from the answer of one call, after `written` octets before it; `expired` when the limit had run out
+/// before the call.
+priv fn after_write(written: u64, taken: Written, expired: bool) -> AfterWrite {
+    let total = written + taken.count
+    if taken.gave_up {
+        .TimedOut(total)
+    } else if taken.count > 0 {
+        .Took(total)
+    } else if expired {
+        .TimedOut(total)
+    } else {
+        .NoRoom
     }
 }
 
@@ -97,7 +166,7 @@ pub fn Port.write(mut port: Port, octets: [u8], timeout_ns: u64) needs { System,
 /// wait forever while the other end has stopped the line. `output_waiting` lets a program look first.
 /// `set_break(true)` waits in the same way. It can return before the last of the octets have left the adapter (about
 /// 70 ms early at 9600 baud with a CH343 or CH340): a protocol that switches the direction of the line or measures a
-/// silence has to add time of its own.
+/// silence has to add time of its own. On Windows this is `FlushFileBuffers`, which came back early in the same way.
 pub fn Port.drain(mut port: Port) needs { System } fails { Error } {
     if std.os.target() is .Windows { windows_drain(mut port)? } else { linux_drain(mut port)? }
 }
@@ -120,6 +189,8 @@ pub fn Port.discard_output(mut port: Port) needs { System } fails { Error } {
 /// long as the octets take on the line, or, while flow control has stopped the line, until the kernel gives up after a
 /// time of its own, usually 30 s, not one of the caller's. `output_waiting` lets a program look first. To close at
 /// once call `discard_output` first, which not every driver can do.
+/// On Windows it looks at the driver's queue for up to 30 s, throws away what is still there after that, and then
+/// flushes and closes: not tried with a stopped line.
 pub fn Port.close(move port: Port) needs { System, std.sys.Poll } {
     if std.os.target() is .Windows { windows_close(move port) } else { linux_close(move port) }
 }

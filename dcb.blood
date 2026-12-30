@@ -81,10 +81,9 @@ priv fn dcb_of(settings: Settings) -> [u8; 28] {
     octets[DCB_AT_BYTE_SIZE] = dcb_data_bits(settings)
     octets[DCB_AT_PARITY] = dcb_parity(settings)
     octets[DCB_AT_STOP_BITS] = dcb_stop_bits(settings)
-    if settings.flow == FlowControl.XonXoff {
-        octets[DCB_AT_XON_CHAR] = START
-        octets[DCB_AT_XOFF_CHAR] = STOP
-    }
+    // Always there, also without XON/XOFF: Windows refuses a `DCB` whose two characters are the same.
+    octets[DCB_AT_XON_CHAR] = START
+    octets[DCB_AT_XOFF_CHAR] = STOP
     octets
 }
 
