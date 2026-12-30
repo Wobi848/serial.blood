@@ -1,11 +1,12 @@
-# Checks the library with the Blood compiler the repository is pinned to. The tests make their own
-# pseudo-terminals and need no serial port.
+# Checks the library with the Blood compiler the repository is pinned to, on Linux and on Windows. The tests
+# need no serial port: on Linux they make their own pseudo-terminals.
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,11 +16,12 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # The compiler version and the checksum of its archive. Both stand here and nowhere else;
+  # The compiler version and the checksums of its two archives. They stand here and nowhere else;
   # change them together when the repository moves to another Blood version (and then
   # change `toolchain` in workspace.blood).
   BLOOD_VERSION: "0.0.26"
   BLOOD_SHA256: "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6"
+  BLOOD_SHA256_WINDOWS: "99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb"
 
 jobs:
   check:
@@ -61,3 +63,73 @@ jobs:
         run: |
           blood check examples/port_tool
           blood lint examples/port_tool
+
+      # Linux can translate for Windows but not link: a mistake in the Windows code shows here already
+      - name: Translate the example for Windows
+        working-directory: examples/port_tool
+        run: blood build --emit-ir --target x86_64-pc-windows-msvc -o "$RUNNER_TEMP/ir-windows"
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      # Git on Windows would write CRLF, and a test compares README.md as it is in the repository
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+        with:
+          persist-credentials: false
+
+      - name: Install Blood
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = "blood-$env:BLOOD_VERSION-windows-x86_64.zip"
+          $zip = "$env:RUNNER_TEMP\$archive"
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION/$archive" -OutFile $zip
+          # the checksum is checked before anything is unpacked
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:BLOOD_SHA256_WINDOWS) { throw 'wrong checksum' }
+          Expand-Archive $zip "$env:RUNNER_TEMP\blood"
+          "$env:RUNNER_TEMP\blood\bin" >> $env:GITHUB_PATH
+
+      # one program per step: PowerShell reports only the exit status of the last one
+      - name: Version
+        shell: pwsh
+        run: blood --version
+
+      - name: Check
+        shell: pwsh
+        run: blood check
+
+      - name: Lint
+        shell: pwsh
+        run: blood lint
+
+      - name: Test
+        shell: pwsh
+        run: blood test
+
+      - name: Check the example
+        shell: pwsh
+        run: blood check examples/port_tool
+
+      - name: Build the example
+        shell: pwsh
+        working-directory: examples/port_tool
+        env:
+          # also for processors without AVX2
+          BLOOD_CPU: x86-64
+        run: blood build -o ..\..\port_tool.exe
+
+      # reads the list of the machine and opens no port
+      - name: List the ports of this machine
+        shell: pwsh
+        run: .\port_tool.exe list
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: port_tool-windows
+          path: port_tool.exe
+          if-no-files-found: error
