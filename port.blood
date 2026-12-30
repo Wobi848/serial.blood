@@ -63,7 +63,7 @@ pub linear struct Port {
 ///
 /// On Windows `path` is a COM port such as `COM3` or `\\.\COM12`; other text is `NotSerial` and no file is opened.
 /// `Marked` and `hang_up_on_close` are `Refused`. A driver that refuses the settings as a whole gives `System` with
-/// code 87, which does not say which one it did not like. With flow control the limits `XonLim` 2048 and `XoffLim`
+/// code 87 (or, as is said of some, 31), which does not say which one it did not like. With flow control the limits `XonLim` 2048 and `XoffLim`
 /// 512 are asked for, which were not tried: a driver that cannot do them would show in this way.
 pub fn open(path: str, settings: Settings) -> Port needs { System, std.sys.Poll } fails { Error } {
     if std.os.target() is .Windows { windows_open(path, settings)? } else { linux_open(path, settings)? }
@@ -99,38 +99,65 @@ priv fn deadline_after(timeout_ns: u64) -> u64 {
 /// Hands all of `octets` to the port; fails with `WriteTimeout` when it takes nothing for `timeout_ns`. The octets
 /// may still be on their way when this returns: see `drain`.
 ///
-/// On Windows the octets go out in pieces, each in a call of its own that cannot be cut short: whether there are gaps
-/// on the line between them was not tried. `written` of `WriteTimeout` can be too small there: `usbser` reported error
-/// 121 and 0 octets for a write that ran into its limit although 288 had gone out (measured), so do not write the rest
-/// again as if it had not. Such an answer ends the write at once, also when it came after the 60 s that one call may
-/// take and `timeout_ns` is longer. A CH340 reported the 288. With a driver like it, `WriteTimeout` can take up to
-/// twice `timeout_ns` after the line stopped. A `timeout_ns` shorter than the time 16 octets take on the line can fail
-/// although the line works.
+/// On Windows the octets go out in pieces, one call each that cannot be cut short; gaps between them were not tried.
+/// A call comes back only when nearly all of its piece has been sent (measured: 480 octets, 500 ms on the line, back
+/// after 430 ms), on Linux at once: a `timeout_ns` shorter than the time a piece (at least 16 octets) takes fails
+/// there. With `usbser` the limit counts per piece: a stop by the other end within a piece that lasts longer than what
+/// is left ends in `WriteTimeout`. Its `written` can then be too small: 0 and error 121 although 288 had gone out
+/// (measured), so do not write the rest again as if it had not. A CH340 reported the 288; with a driver like it
+/// `WriteTimeout` can take up to twice `timeout_ns` after the line stopped.
 pub fn Port.write(mut port: Port, octets: [u8], timeout_ns: u64) needs { System, std.sys.Poll } fails { Error } {
     let written: u64 = 0
     let deadline = deadline_after(timeout_ns)
     while written < octets.len {
         // Read before the write: after the deadline the port is tried once more.
         let expired = std.perf.now_ns() >= deadline
-        let count = if std.os.target() is .Windows {
-            let taken = windows_write_now(mut port, octets[written..octets.len], deadline)?
-            if taken.gave_up { fail Error.WriteTimeout { written: written + taken.count } }
-            taken.count
+        let taken = if std.os.target() is .Windows {
+            windows_write_now(mut port, octets[written..octets.len], deadline)?
         } else {
-            linux_write_now(mut port, octets[written..octets.len])?
+            Written { count: linux_write_now(mut port, octets[written..octets.len])?, gave_up: false }
         }
-        if count > 0 {
-            written += count
-            deadline = deadline_after(timeout_ns)
-        } else if expired {
-            fail Error.WriteTimeout { written }
-        } else {
-            if std.os.target() is .Windows {
-                windows_wait_room(mut port, deadline)
-            } else {
-                linux_wait_room(mut port, deadline)?
+        match after_write(written, taken, expired) {
+            .Took(total) => {
+                written = total
+                deadline = deadline_after(timeout_ns)
+            }
+            .TimedOut(total) => { fail Error.WriteTimeout { written: total } }
+            .NoRoom => {
+                if std.os.target() is .Windows {
+                    windows_wait_room(mut port, deadline)
+                } else {
+                    linux_wait_room(mut port, deadline)?
+                }
             }
         }
+    }
+}
+
+/// What one call that writes did.
+@derive(Copy)
+priv struct Written {
+    priv count: u64
+    /// The limit ran out and the driver does not say what went out: nothing may be written again.
+    priv gave_up: bool
+}
+
+/// What `write` does after a call. `Took` and `TimedOut` carry the octets that were taken in all.
+@derive(Copy, Eq, Show)
+priv enum AfterWrite { Took(u64), NoRoom, TimedOut(u64) }
+
+/// What follows from the answer of one call, after `written` octets before it; `expired` when the limit had run out
+/// before the call.
+priv fn after_write(written: u64, taken: Written, expired: bool) -> AfterWrite {
+    let total = written + taken.count
+    if taken.gave_up {
+        .TimedOut(total)
+    } else if taken.count > 0 {
+        .Took(total)
+    } else if expired {
+        .TimedOut(total)
+    } else {
+        .NoRoom
     }
 }
 

@@ -46,14 +46,6 @@ priv struct WriteDone {
     priv code: u32
 }
 
-/// What `windows_write_now` tells `Port.write`.
-@derive(Copy)
-priv struct Written {
-    priv count: u64
-    /// The limit ran out and the driver does not say what went out: nothing may be written again.
-    priv gave_up: bool
-}
-
 /// The calls of Windows on a port, a service of their own so that the tests can stand in for them. The `code` of the
 /// errors is that of `GetLastError`.
 priv service WinCalls {
@@ -175,10 +167,18 @@ priv fn windows_setup_error(code: u32) -> Error {
 priv fn windows_apply(handle: u64, settings: Settings) needs { WinCalls } fails { Error, std.os.Errno } {
     if settings.baud == 0 { fail Error.Refused { setting: .Speed } }
     if refused_on_windows(settings) is .Some(setting) { fail Error.Refused { setting } }
-    WinCalls.set_state(handle, dcb_of(settings))?
     let taken: [u8; 28] = [0; 28]
     put_u32(mut taken, 0, 28)
-    WinCalls.get_state(handle, mut taken)?
+    try {
+        WinCalls.set_state(handle, dcb_of(settings))?
+        WinCalls.get_state(handle, mut taken)?
+    } catch {
+        std.os.Errno { code } => {
+            // Drivers are said to give 31 for settings that they cannot do: the adapter is not taken to be gone.
+            if code.to_u32() == ERROR_GEN_FAILURE { fail Error.System { code } }
+            fail std.os.Errno { code }
+        }
+    }
     if refused_dcb_setting(settings, taken) is .Some(setting) { fail Error.Refused { setting } }
 }
 

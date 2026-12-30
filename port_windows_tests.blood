@@ -18,6 +18,8 @@ priv struct FakeWindows {
     priv sent_per_look: u64 = 0
     /// What a read gives, each octet 0x41.
     priv arrives: u64 = 0
+    /// The reads that give nothing before that.
+    priv silent_reads: std.sync.Atomic<u32>
     /// What a write takes at most.
     priv takes: u64 = 4096
     priv error_open: i32 = 0
@@ -34,7 +36,7 @@ priv fn fake() -> FakeWindows {
         opened: std.sync.Atomic.new(0), closed: std.sync.Atomic.new(0), timeouts_set: std.sync.Atomic.new(0),
         read_ms: std.sync.Atomic.new(0), write_ms: std.sync.Atomic.new(0), purged: std.sync.Atomic.new(0),
         flushed: std.sync.Atomic.new(0), queued: std.sync.Atomic.new(0),
-        taken: std.sync.Atomic.new(0),
+        taken: std.sync.Atomic.new(0), silent_reads: std.sync.Atomic.new(0),
     }
 }
 
@@ -50,6 +52,13 @@ priv fn look(queue: std.sync.Atomic<u64>, sent: u64) -> u64 {
     let left = queue.load(.SeqCst)
     queue.store(left - std.num.min(left, sent), .SeqCst)
     left
+}
+
+/// Whether this read is one of those that give nothing; it is counted off.
+priv fn still_silent(left: std.sync.Atomic<u32>) -> bool {
+    let silent = left.load(.SeqCst)
+    if silent > 0 { left.store(silent - 1, .SeqCst) }
+    silent > 0
 }
 
 priv fn report_dcb(state: FakeWindows, mut dcb: [u8; 28]) {
@@ -80,8 +89,12 @@ priv layer Stand(state: view FakeWindows): WinCalls {
     }
     fn read(handle: u64, mut into: [u8; 4096]) -> u64 fails { std.os.Errno } {
         answer(state.error_in_use)?
-        into = [0x41; 4096]
-        state.arrives
+        if still_silent(state.silent_reads) {
+            0
+        } else {
+            into = [0x41; 4096]
+            state.arrives
+        }
     }
     fn write(handle: u64, octets: [u8]) -> WriteDone {
         let count = std.num.min(state.takes, octets.len)
@@ -182,7 +195,17 @@ test "the codes of Windows at open" {
     assert failing_open(87, 0) == .Some(Error.System { code: 87 })
     assert failing_open(0, 1) == .Some(Error.NotSerial)
     assert failing_open(0, 87) == .Some(Error.System { code: 87 })
-    assert failing_open(0, 31) == .Some(Error.Disconnected)
+    assert failing_open(0, 31) == .Some(Error.System { code: 31 })
+}
+
+test "code 31 from setting an open port is not Disconnected" {
+    let state = fake()
+    state.error_state = 31
+    provide { Stand(state) } {
+        let port = windows_port()
+        defer drop_port(move port)
+        assert (try { change_with(mut port, LINE_9600)? }) == .Err(Error.System { code: 31 })
+    }
 }
 
 test "the codes of Windows on an open port" {
@@ -205,6 +228,18 @@ test "read appends at most 4096 octets and sets the limit only when it changes" 
         assert state.write_ms.load(.SeqCst) == 1
         assert read_with(mut port, mut into, deadline_after(2_000_000_000))? == 4096
         assert state.timeouts_set.load(.SeqCst) == 2
+    }
+}
+
+test "a read that gives nothing before the limit has passed is tried again" {
+    let state = fake()
+    state.arrives = 3
+    state.silent_reads.store(1, .SeqCst)
+    provide { Stand(state) } {
+        let port = windows_port()
+        defer drop_port(move port)
+        let into = std.bytes.Bytes.new()
+        assert read_with(mut port, mut into, deadline_after(60_000_000_000))? == 3
     }
 }
 
@@ -282,6 +317,16 @@ test "a write that ran into its limit with error 121 ends the writing" {
     assert written_with(12, 121) == .Ok((12, true))
     assert written_with(0, 995) == .Err(Error.Disconnected)
     assert written_with(0, 87) == .Err(Error.System { code: 87 })
+}
+
+test "after a call that gave up nothing is written again, and what was written before counts" {
+    for expired in [false, true] {
+        assert after_write(100, Written { count: 0, gave_up: true }, expired) == .TimedOut(100)
+        assert after_write(100, Written { count: 12, gave_up: true }, expired) == .TimedOut(112)
+        assert after_write(100, Written { count: 40, gave_up: false }, expired) == .Took(140)
+    }
+    assert after_write(100, Written { count: 0, gave_up: false }, false) == .NoRoom
+    assert after_write(100, Written { count: 0, gave_up: false }, true) == .TimedOut(100)
 }
 
 test "drain and discard flush and purge" {
