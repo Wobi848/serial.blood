@@ -1,0 +1,135 @@
+/// The settings and time limits as Windows takes them: `struct DCB`, 28 octets, and the five numbers of
+/// `struct COMMTIMEOUTS`. Pure, so that it is built and tested on every system.
+/// Layout and meaning after Microsoft's pages on both structures (winbase.h).
+namespace serial
+
+priv const DCB_LEN: u64 = 28
+priv const DCB_AT_LENGTH: u64 = 0
+priv const DCB_AT_BAUD: u64 = 4
+priv const DCB_AT_FLAGS: u64 = 8
+priv const DCB_AT_XON_LIM: u64 = 14
+priv const DCB_AT_XOFF_LIM: u64 = 16
+priv const DCB_AT_BYTE_SIZE: u64 = 18
+priv const DCB_AT_PARITY: u64 = 19
+priv const DCB_AT_STOP_BITS: u64 = 20
+priv const DCB_AT_XON_CHAR: u64 = 21
+priv const DCB_AT_XOFF_CHAR: u64 = 22
+
+/// Windows has binary transfers only: this is always set.
+priv const DCB_BINARY: u32 = 0x1
+/// Parity is checked on input. Two drivers dropped it when the settings were read back.
+priv const DCB_PARITY_CHECK: u32 = 0x2
+priv const DCB_OUT_CTS: u32 = 0x4
+priv const DCB_OUT_DSR: u32 = 0x8
+/// DTR is on from the open on.
+priv const DCB_DTR_ENABLE: u32 = 0x10
+/// Sending goes on after this end has sent XOFF, as with Linux.
+priv const DCB_GO_ON_AFTER_XOFF: u32 = 0x80
+priv const DCB_OUT_X: u32 = 0x100
+priv const DCB_IN_X: u32 = 0x200
+/// The two bits of `fRtsControl`: on from the open on, or driven by the room in the input buffer.
+priv const DCB_RTS_BITS: u32 = 0x3000
+priv const DCB_RTS_ENABLE: u32 = 0x1000
+priv const DCB_RTS_HANDSHAKE: u32 = 0x2000
+
+/// The input side is stopped when fewer octets than this are free in the driver's input buffer, and let go on when
+/// fewer than `DCB_XON_LIM` are in use. The size of that buffer is the driver's; neither number was tried.
+priv const DCB_XOFF_LIM: u16 = 512
+priv const DCB_XON_LIM: u16 = 2048
+
+/// `MAXDWORD`, which `COMMTIMEOUTS` gives a meaning of its own.
+priv const MAXDWORD: u32 = 0xFFFF_FFFF
+priv const NANOS_PER_MILLI: u64 = 1_000_000
+
+priv fn dcb_data_bits(settings: Settings) -> u8 {
+    match settings.data_bits { .Five => 5, .Six => 6, .Seven => 7, .Eight => 8 }
+}
+priv fn dcb_parity(settings: Settings) -> u8 {
+    match settings.parity { .None => 0, .Odd => 1, .Even => 2, .Mark => 3, .Space => 4 }
+}
+/// 1 would be one and a half stop bits, which `Settings` has no name for.
+priv fn dcb_stop_bits(settings: Settings) -> u8 { match settings.stop_bits { .One => 0, .Two => 2 } }
+
+/// The bits of the flags that say which flow control is on.
+priv fn dcb_flow_flags(settings: Settings) -> u32 {
+    match settings.flow { .None => 0, .RtsCts => DCB_OUT_CTS, .XonXoff => DCB_OUT_X | DCB_IN_X }
+}
+
+priv fn dcb_flags(settings: Settings) -> u32 {
+    let parity = if settings.parity == Parity.None { 0 } else { DCB_PARITY_CHECK }
+    let rts = if settings.flow == FlowControl.RtsCts { DCB_RTS_HANDSHAKE } else { DCB_RTS_ENABLE }
+    let go_on = if settings.flow == FlowControl.XonXoff { DCB_GO_ON_AFTER_XOFF } else { 0 }
+    DCB_BINARY | DCB_DTR_ENABLE | parity | rts | go_on | dcb_flow_flags(settings)
+}
+
+priv fn put_u16(mut octets: [u8], at: u64, value: u16) requires at + 2 <= octets.len {
+    octets[at] = (value & 0xff).to_u8()
+    octets[at + 1] = (value >> 8).to_u8()
+}
+
+/// The `DCB` for `settings`. `line_errors` and `hang_up_on_close` are not in it: see `refused_on_windows`.
+/// Windows itself is expected to refuse five data bits with `Two` stop bits: not tried.
+priv fn dcb_of(settings: Settings) -> [u8; 28] {
+    let octets: [u8; 28] = [0; 28]
+    put_u32(mut octets, DCB_AT_LENGTH, 28)
+    put_u32(mut octets, DCB_AT_BAUD, settings.baud)
+    put_u32(mut octets, DCB_AT_FLAGS, dcb_flags(settings))
+    if settings.flow != FlowControl.None {
+        put_u16(mut octets, DCB_AT_XON_LIM, DCB_XON_LIM)
+        put_u16(mut octets, DCB_AT_XOFF_LIM, DCB_XOFF_LIM)
+    }
+    octets[DCB_AT_BYTE_SIZE] = dcb_data_bits(settings)
+    octets[DCB_AT_PARITY] = dcb_parity(settings)
+    octets[DCB_AT_STOP_BITS] = dcb_stop_bits(settings)
+    if settings.flow == FlowControl.XonXoff {
+        octets[DCB_AT_XON_CHAR] = START
+        octets[DCB_AT_XOFF_CHAR] = STOP
+    }
+    octets
+}
+
+/// The first setting that Windows, which now reports `octets`, took differently. The speed may be off by as much as
+/// on Linux. The parity check, the limits of the flow control and DTR are not compared.
+priv fn refused_dcb_setting(wanted: Settings, octets: [u8]) -> Option<Setting> requires octets.len == DCB_LEN {
+    let speed = u32_at(octets, DCB_AT_BAUD).to_u64()
+    let baud = wanted.baud.to_u64()
+    let off = if speed > baud { speed - baud } else { baud - speed }
+    if off * 100 > baud * SPEED_TOLERANCE_PERCENT { return .Some(Setting.Speed) }
+    if octets[DCB_AT_BYTE_SIZE] != dcb_data_bits(wanted) { return .Some(Setting.DataBits) }
+    if octets[DCB_AT_PARITY] != dcb_parity(wanted) { return .Some(Setting.Parity) }
+    if octets[DCB_AT_STOP_BITS] != dcb_stop_bits(wanted) { return .Some(Setting.StopBits) }
+    let flags = u32_at(octets, DCB_AT_FLAGS)
+    let flow = flags & (DCB_OUT_CTS | DCB_OUT_DSR | DCB_OUT_X | DCB_IN_X)
+    let handshake = flags & DCB_RTS_BITS == DCB_RTS_HANDSHAKE
+    if flow != dcb_flow_flags(wanted) || handshake != (wanted.flow == FlowControl.RtsCts) {
+        return .Some(Setting.FlowControl)
+    }
+    let characters = octets[DCB_AT_XON_CHAR] == START && octets[DCB_AT_XOFF_CHAR] == STOP
+    if wanted.flow == FlowControl.XonXoff && !characters { return .Some(Setting.FlowControl) }
+    .None
+}
+
+/// The first setting that Windows has no way to do, to be asked before the port is set: it cannot mark errors within
+/// the data, and has no switch that lowers DTR and RTS at close.
+priv fn refused_on_windows(settings: Settings) -> Option<Setting> {
+    if settings.line_errors == LineErrors.Marked { return .Some(Setting.LineErrors) }
+    if settings.hang_up_on_close { return .Some(Setting.HangUpOnClose) }
+    .None
+}
+
+/// `limit_ns` in milliseconds, rounded up, and below `MAXDWORD`: a longer limit becomes about 49.7 days.
+priv fn timeout_ms(limit_ns: u64) -> u32 {
+    let ms = limit_ns / NANOS_PER_MILLI + if limit_ns % NANOS_PER_MILLI == 0 { 0 } else { 1 }
+    std.num.min(ms, (MAXDWORD - 1).to_u64()).to_u32()
+}
+
+/// The five numbers of `COMMTIMEOUTS`, in its order.
+///
+/// A read returns as soon as something is there, or with nothing after `read_limit_ns`; with 0 it returns at once.
+/// A write ends after `write_limit_ns`, counted over the whole call, not from the last octet taken. Windows takes 0
+/// there for no limit at all, so a limit of 0 becomes 1 ms.
+priv fn comm_timeouts(read_limit_ns: u64, write_limit_ns: u64) -> [u32; 5] {
+    let read = timeout_ms(read_limit_ns)
+    let multiplier = if read == 0 { 0 } else { MAXDWORD }
+    [MAXDWORD, multiplier, read, 0, std.num.max(timeout_ms(write_limit_ns), 1)]
+}

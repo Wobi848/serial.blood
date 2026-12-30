@@ -1,0 +1,157 @@
+namespace serial
+
+// The numbers here are those of Microsoft's pages on DCB and COMMTIMEOUTS, written out a second time on purpose.
+
+/// What a driver reports that took `settings` and then changed the octet at `at` to `value`.
+priv fn dcb_with(settings: Settings, at: u64, value: u8) -> [u8; 28] requires at < 28 {
+    let octets = dcb_of(settings)
+    octets[at] = value
+    octets
+}
+
+priv fn dcb_word(settings: Settings, at: u64) -> u32 requires at + 4 <= 28 {
+    let octets = dcb_of(settings)
+    u32_at(octets, at)
+}
+
+priv fn refused_dcb_speed(wanted: u32, taken: u32) -> bool {
+    refused_dcb_setting(Settings { baud: wanted }, dcb_of(Settings { baud: taken })) == .Some(Setting.Speed)
+}
+
+test "a DCB is these octets" {
+    let plain: [u8; 28] = [
+        28, 0, 0, 0,  0x00, 0x96, 0, 0,  0x11, 0x10, 0, 0,  0, 0,
+        0, 0,  0, 0,  8, 0, 0,  0, 0,  0, 0, 0,  0, 0,
+    ]
+    assert dcb_of(Settings { baud: 38400 }) == plain
+    let odd: [u8; 28] = [
+        28, 0, 0, 0,  0x80, 0x25, 0, 0,  0x13, 0x10, 0, 0,  0, 0,
+        0, 0,  0, 0,  7, 1, 2,  0, 0,  0, 0, 0,  0, 0,
+    ]
+    assert dcb_of(Settings { baud: 9600, data_bits: .Seven, parity: .Odd, stop_bits: .Two }) == odd
+    // fBinary, fOutxCtsFlow, DTR_CONTROL_ENABLE, RTS_CONTROL_HANDSHAKE; XonLim 2048, XoffLim 512.
+    let wires: [u8; 28] = [
+        28, 0, 0, 0,  0x04, 0x03, 0x02, 0x01,  0x15, 0x20, 0, 0,  0, 0,
+        0, 8,  0, 2,  8, 0, 0,  0, 0,  0, 0, 0,  0, 0,
+    ]
+    assert dcb_of(Settings { baud: 0x0102_0304, flow: .RtsCts }) == wires
+    // fBinary, DTR, fTXContinueOnXoff, fOutX, fInX, RTS_CONTROL_ENABLE; XonChar 0x11, XoffChar 0x13.
+    let software: [u8; 28] = [
+        28, 0, 0, 0,  0xFF, 0xFF, 0xFF, 0xFF,  0x91, 0x13, 0, 0,  0, 0,
+        0, 8,  0, 2,  8, 0, 0,  0x11, 0x13,  0, 0, 0,  0, 0,
+    ]
+    assert dcb_of(Settings { baud: 4_294_967_295, flow: .XonXoff }) == software
+}
+
+test "every shape of a character has its ByteSize, Parity, StopBits and fParity" {
+    for (data_bits, size) in [(DataBits.Five, 5u8), (DataBits.Six, 6), (DataBits.Seven, 7), (DataBits.Eight, 8)] {
+        for (parity, number) in [(Parity.None, 0u8), (Parity.Odd, 1), (Parity.Even, 2), (Parity.Mark, 3), (Parity.Space, 4)] {
+            for (stop_bits, stop) in [(StopBits.One, 0u8), (StopBits.Two, 2)] {
+                for (flow, flags) in [(FlowControl.None, 0x1011u32), (FlowControl.RtsCts, 0x2015), (FlowControl.XonXoff, 0x1391)] {
+                    let settings = Settings { baud: 9600, data_bits, parity, stop_bits, flow }
+                    let octets = dcb_of(settings)
+                    assert octets[18] == size
+                    assert octets[19] == number
+                    assert octets[20] == stop
+                    assert u32_at(octets, 8) == if number == 0 { flags } else { flags | 0x2 }
+                    assert refused_dcb_setting(settings, octets) == .None
+                }
+            }
+        }
+    }
+}
+
+test "marked errors and hanging up leave the DCB as it is" {
+    let asked = Settings { baud: 9600, line_errors: .Marked, hang_up_on_close: true }
+    assert dcb_of(asked) == dcb_of(Settings { baud: 9600 })
+}
+
+test "a DCB speed up to 2 percent off is taken, one further off is refused" {
+    assert !refused_dcb_speed(9600, 9792)
+    assert !refused_dcb_speed(9600, 9408)
+    assert refused_dcb_speed(9600, 9793)
+    assert refused_dcb_speed(9600, 9407)
+    assert refused_dcb_speed(9600, 0)
+    assert !refused_dcb_speed(4_294_967_295, 4_209_067_950)
+    assert refused_dcb_speed(4_294_967_295, 4_209_067_949)
+}
+
+test "the first DCB setting that differs is named, in the order of Linux" {
+    let wanted = Settings { baud: 9600 }
+    let all_wrong = Settings { baud: 19200, data_bits: .Seven, parity: .Odd, stop_bits: .Two, flow: .XonXoff }
+    assert refused_dcb_setting(wanted, dcb_of(all_wrong)) == .Some(Setting.Speed)
+    let shape = Settings { baud: 9600, data_bits: .Seven, parity: .Odd, stop_bits: .Two, flow: .XonXoff }
+    assert refused_dcb_setting(wanted, dcb_of(shape)) == .Some(Setting.DataBits)
+    let rest = Settings { baud: 9600, parity: .Odd, stop_bits: .Two, flow: .XonXoff }
+    assert refused_dcb_setting(wanted, dcb_of(rest)) == .Some(Setting.Parity)
+    let last = Settings { baud: 9600, stop_bits: .Two, flow: .XonXoff }
+    assert refused_dcb_setting(wanted, dcb_of(last)) == .Some(Setting.StopBits)
+    assert refused_dcb_setting(wanted, dcb_with(wanted, 20, 1)) == .Some(Setting.StopBits)
+}
+
+test "flow control that was not taken as asked is refused" {
+    let none = Settings { baud: 9600 }
+    let wires = Settings { baud: 9600, flow: .RtsCts }
+    let software = Settings { baud: 9600, flow: .XonXoff }
+    for wanted in [none, wires, software] {
+        for taken in [none, wires, software] {
+            let expected: Option<Setting> = if wanted.flow == taken.flow { .None } else { .Some(Setting.FlowControl) }
+            assert refused_dcb_setting(wanted, dcb_of(taken)) == expected
+        }
+    }
+    let refused: Option<Setting> = .Some(Setting.FlowControl)
+    // fOutxDsrFlow would stop sending, which nobody asked for.
+    assert refused_dcb_setting(none, dcb_with(none, 8, 0x19)) == refused
+    // CTS is watched but RTS is not driven, and the other way round.
+    assert refused_dcb_setting(wires, dcb_with(wires, 9, 0x10)) == refused
+    assert refused_dcb_setting(wires, dcb_with(wires, 8, 0x11)) == refused
+    // One direction of XON/XOFF only, and other characters.
+    assert refused_dcb_setting(software, dcb_with(software, 9, 0x11)) == refused
+    assert refused_dcb_setting(software, dcb_with(software, 9, 0x12)) == refused
+    assert refused_dcb_setting(software, dcb_with(software, 21, 0)) == refused
+    assert refused_dcb_setting(software, dcb_with(software, 22, 0)) == refused
+}
+
+test "what says nothing about the settings is not refused" {
+    let parity = Settings { baud: 9600, parity: .Even }
+    assert dcb_word(parity, 8) == 0x1013
+    // Measured: two drivers reported 0x1011 after 0x1013 was set.
+    assert refused_dcb_setting(parity, dcb_with(parity, 8, 0x11)) == .None
+    let plain = Settings { baud: 9600 }
+    // DTR off, RTS off, and the limits.
+    assert refused_dcb_setting(plain, dcb_with(plain, 8, 0x01)) == .None
+    assert refused_dcb_setting(plain, dcb_with(plain, 9, 0x00)) == .None
+    assert refused_dcb_setting(plain, dcb_with(plain, 15, 0xFF)) == .None
+    let software = Settings { baud: 9600, flow: .XonXoff }
+    assert refused_dcb_setting(software, dcb_with(software, 8, 0x11)) == .None
+}
+
+test "what Windows cannot do is named" {
+    assert refused_on_windows(Settings { baud: 9600 }) == .None
+    assert refused_on_windows(Settings { baud: 9600, parity: .Mark, flow: .XonXoff }) == .None
+    assert refused_on_windows(Settings { baud: 9600, line_errors: .Marked }) == .Some(Setting.LineErrors)
+    assert refused_on_windows(Settings { baud: 9600, hang_up_on_close: true }) == .Some(Setting.HangUpOnClose)
+    let both = Settings { baud: 9600, line_errors: .Marked, hang_up_on_close: true }
+    assert refused_on_windows(both) == .Some(Setting.LineErrors)
+}
+
+test "time limits are milliseconds, rounded up, and reading returns with the first octets" {
+    let max: u32 = 4_294_967_295
+    assert comm_timeouts(1_000_000_000, 3_000_000_000) == [max, max, 1000, 0, 3000]
+    assert comm_timeouts(1, 1) == [max, max, 1, 0, 1]
+    assert comm_timeouts(1_000_000, 1_000_001) == [max, max, 1, 0, 2]
+    assert comm_timeouts(1_999_999, 2_000_000) == [max, max, 2, 0, 2]
+}
+
+test "a read limit of 0 returns at once and a write limit of 0 is not endless" {
+    let max: u32 = 4_294_967_295
+    assert comm_timeouts(0, 0) == [max, 0, 0, 0, 1]
+}
+
+test "a long time limit never becomes MAXDWORD" {
+    let max: u32 = 4_294_967_295
+    let longest: u32 = 4_294_967_294
+    assert comm_timeouts(4_294_967_294_000_000, 4_294_967_294_000_000) == [max, max, longest, 0, longest]
+    assert comm_timeouts(4_294_967_294_000_001, 4_294_967_295_000_000) == [max, max, longest, 0, longest]
+    assert comm_timeouts(18_446_744_073_709_551_615, 18_446_744_073_709_551_615) == [max, max, longest, 0, longest]
+}
