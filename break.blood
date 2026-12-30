@@ -13,7 +13,8 @@ namespace serial
 ///
 /// A driver may accept the call and do nothing, as a pseudo-terminal does; others report `Unsupported`.
 ///
-/// On Windows the output is flushed before the break starts, as `drain` does. Not tried on adapters.
+/// On Windows the output is flushed before the break starts, as `drain` does. With a CH343 and a CH340 and WCH's
+/// drivers a break arrived at the other end as one octet 0, and the message after it was right.
 pub fn Port.set_break(mut port: Port, on: bool) needs { System } fails { Error } {
     if std.os.target() is .Windows { windows_set_break(mut port, on)? } else { linux_set_break(mut port, on)? }
 }

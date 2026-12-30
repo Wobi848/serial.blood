@@ -1,7 +1,8 @@
 /// What `Port` asks of Windows. Tested against a stand-in for the calls. A version with synchronous calls was built on
 /// Windows by CI and run on Windows 11 with a CH343 and a CH340, both with WCH's drivers: open, set, read, write,
 /// drain, discard and close; there a `write` to a line stopped by XOFF never returned. Since then reads and writes are
-/// overlapped requests (`overlapped_windows.blood`), which was not run on Windows, nor was flow control with them.
+/// overlapped requests (`overlapped_windows.blood`); with them it was run there again, also on lines stopped by XOFF
+/// and by CTS (see `Port.write` and `Port.close`).
 /// After a request that the driver did not give up, every call but `close` fails with `Disconnected`.
 namespace serial
 
@@ -172,7 +173,8 @@ priv fn open_with(path: str, settings: Settings) -> Port needs { WinCalls } fail
         WinCalls.set_timeouts(handle, timeouts)?
         WinCalls.purge(handle, PURGE_RXABORT | PURGE_RXCLEAR)?
     } catch { std.os.Errno { code } => fail windows_setup_error(code.to_u32()), error => fail error }
-    Port { fd: -1, handle, settings, released, timeouts, queues: [], spare, parked: false }
+    Port { fd: -1, handle, settings, released, timeouts, queues: [], spare, parked: false,
+        stale: std.sync.Atomic.new(0) }
 }
 
 priv fn change_with(mut port: Port, settings: Settings) needs { WinCalls } fails { Error } {
@@ -248,6 +250,8 @@ priv fn write_with(mut port: Port, octets: [u8], deadline: u64) -> Written needs
     let limits = comm_timeouts(0, call_ns)
     wanted[4] = limits[4]
     use_timeouts(mut port, wanted)?
+    // Before new octets raise the count: the stale ones that the driver has dropped meanwhile are forgotten.
+    if port.stale.load(.SeqCst) > 0 { let _ = lowered_stale(port) }
     let piece = std.num.min(piece_len(port.settings, call_ns), octets.len)
     let event = try { WinIo.event()? } catch { std.os.Errno { code } => fail windows_error(code.to_u32()) }
     // A copy: the kernel may read it after this returns, when it does not give the request up.
@@ -279,6 +283,7 @@ priv fn drain_with(port: Port) needs { WinCalls } fails { Error } {
 priv fn purge_with(port: Port, what: u32) needs { WinCalls } fails { Error } {
     usable(port)?
     try { WinCalls.purge(port.handle, what)? } catch { std.os.Errno { code } => fail windows_error(code.to_u32()) }
+    if what & PURGE_TXCLEAR != 0 { let _ = marked_stale(port) }
 }
 
 /// Flushes for `close`, which has nobody to tell when that fails.
@@ -307,16 +312,17 @@ priv fn can_be_stopped(handle: u64) -> bool needs { WinCalls } {
     } catch { std.os.Errno { .. } => true }
 }
 
-/// Waits until the driver has sent its queue, at most `wait_ns`, then closes. What is left after that time is thrown
+/// Waits until the driver has sent its queue, without the `stale` octets, at most `wait_ns`, then closes. What is left after that time is thrown
 /// away. With flow control nothing is flushed, because `FlushFileBuffers` has no limit and the line can stop at any
 /// time: the adapter is given `tail_ns` for the octets it may still hold.
-priv fn close_with(handle: u64, tail_ns: u64, wait_ns: u64) needs { WinCalls } {
+/// Nothing is flushed either while there are stale octets: the flush might wait for them.
+priv fn close_with(handle: u64, stale: std.sync.Atomic<u64>, tail_ns: u64, wait_ns: u64) needs { WinCalls } {
     let until = deadline_after(wait_ns)
     loop {
         // A port that cannot say what waits (its adapter is gone) counts as empty.
-        let waiting = try { WinCalls.output_queue(handle)? } catch { std.os.Errno { .. } => 0 }
+        let waiting = try { waiting_now(handle, stale)? } catch { std.os.Errno { .. } => 0 }
         if waiting == 0 {
-            if can_be_stopped(handle) {
+            if stale.load(.SeqCst) > 0 || can_be_stopped(handle) {
                 WinCalls.sleep(timeout_ms(tail_ns))
             } else {
                 let _ = flushed(handle)
@@ -370,11 +376,11 @@ priv fn windows_discard_output(mut port: Port) needs { System } fails { Error } 
 /// A port with a parked request is only closed: a look at the queue, a flush or a purge could block behind it, and the
 /// box holds the request for good.
 priv fn finish_with(move port: Port, wait_ns: u64) needs { WinCalls } {
-    let Port { handle, settings, spare, parked, .. } = move port
+    let Port { handle, settings, spare, parked, stale, .. } = move port
     if parked {
         WinCalls.close(handle)
     } else {
-        close_with(handle, std.num.min(settings.duration_ns(TAIL_OCTETS), TAIL_MAX_NS), wait_ns)
+        close_with(handle, stale, std.num.min(settings.duration_ns(TAIL_OCTETS), TAIL_MAX_NS), wait_ns)
         WinCalls.release(spare)
     }
 }

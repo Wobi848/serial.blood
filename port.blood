@@ -104,6 +104,9 @@ pub linear struct Port {
     priv spare: u64
     /// A request on Windows was not given up by the driver: the port is not used any more.
     priv parked: bool
+    /// The octets that the driver of Windows counted as waiting right after `discard_output`: they are not there, and
+    /// `output_waiting` and `close` take them off its count. 0 on Linux.
+    priv stale: std.sync.Atomic<u64>
 }
 
 /// Opens the port at `path` (such as `/dev/ttyUSB0`) for this program alone and sets it. What arrived before is
@@ -158,12 +161,20 @@ priv fn deadline_after(timeout_ns: u64) -> u64 {
 /// the line has started again meanwhile: `written` can be too small, not too large as far as the driver's own count
 /// is right. A driver that does not give the request up at all keeps its memory, and may still send those octets
 /// later; this `write` still gives `WriteTimeout`, and every later call on the port that would ask Windows for something
-/// gives `Disconnected`: close it and open it again. None of this was run on Windows.
-/// Measured with the synchronous calls of 0.3.0: with a CH343 and a CH340 and WCH's drivers the time on the line was
-/// within 6 ms of the computed one from 9600 baud up, so the pieces leave no gaps that add up to more; 10000 octets at
-/// 38400 baud: `write` came back after 2584.5 ms of 2604.2 computed. A call came back only when nearly all of its
+/// gives `Disconnected`: close it and open it again. No driver was seen to do that; this path was not run on Windows.
+/// Measured on Windows 11 with a CH343 and a CH340 and WCH's drivers: on a line stopped by XOFF, 200 octets with a
+/// limit of 1 s gave `WriteTimeout` with `written` 0 after 1100 ms, and 64 octets written after `discard_output` all
+/// arrived. The driver went on counting the 200 octets of the call that was called off (`output_waiting` stayed at
+/// 200), so call `discard_output` before `close` to close at once. With `RtsCts` and CTS off `write` of 64 octets
+/// succeeded after 0.2 ms, nothing arrived and `output_waiting` was 0: a `write` that succeeds does not show that the
+/// line runs. With a limit of 0 or 5 ms and a running line `WriteTimeout` came after 2.2 or 9.4 ms with `written` 32,
+/// and 32 octets arrived.
+/// The time on the line in `port_tool pair` was within 6 ms of the computed one from 9600 baud up (measured with
+/// 0.3.0; the same within a few ms with the overlapped calls), so the pieces leave no gaps that add up to more;
+/// 10000 octets at 38400 baud: `write` came back after 2584.6 ms of 2604.2 computed. A call came back only when nearly all of its
 /// piece had been sent (a trial before this library: 480 octets, 500 ms on the line, back after 430 ms), on Linux at
-/// once: a `timeout_ns` shorter than the time a piece (at least 16 octets) takes fails there. With `usbser` the limit
+/// once: a `timeout_ns` shorter than the time a piece (at least 16 octets) takes fails there. With `usbser` (the
+/// overlapped calls were not run with it) the limit
 /// counts per piece: a stop by the other end within a piece that lasts longer than what is left ends in
 /// `WriteTimeout`. Its `written` can then be too small: 0 and error 121 although 288 had gone out (measured in that
 /// trial), so do not write the rest again as if it had not. A CH340 reported the 288; with a driver like it
@@ -229,7 +240,8 @@ priv fn after_write(written: u64, taken: Written, expired: bool) -> AfterWrite {
 /// `set_break(true)` waits in the same way. It can return before the last of the octets have left the adapter (about
 /// 70 ms early at 9600 baud with a CH343 or CH340): a protocol that switches the direction of the line or measures a
 /// silence has to add time of its own. On Windows this is `FlushFileBuffers`: with WCH's drivers it came back 36 ms
-/// before the computed 1000 ms at 9600 baud, on a synchronous handle; not run on the overlapped one of now.
+/// before the computed 1000 ms at 9600 baud. Whether it returns while the driver still counts octets of a `write` that
+/// was called off (see `write`) was not tried.
 pub fn Port.drain(mut port: Port) needs { System } fails { Error } {
     if std.os.target() is .Windows { windows_drain(mut port)? } else { linux_drain(mut port)? }
 }
@@ -242,6 +254,7 @@ pub fn Port.discard_input(mut port: Port) needs { System } fails { Error } {
 /// Throws away what was written and the driver has not sent, for a program that has to `close` at once. What the
 /// adapter already holds may still go out. Not every driver can do this, and it does not say so: tried on adapters,
 /// Linux `cdc_acm` does, `ch341` keeps its octets and `close` then waits all the same.
+/// On Windows what the driver still counts right afterwards is taken as not there: see `close`.
 pub fn Port.discard_output(mut port: Port) needs { System } fails { Error } {
     if std.os.target() is .Windows { windows_discard_output(mut port)? } else { linux_discard_output(mut port)? }
 }
@@ -255,7 +268,11 @@ pub fn Port.discard_output(mut port: Port) needs { System } fails { Error } {
 /// On Windows it looks at the driver's queue for up to 30 s and throws away what is still there then. Only without
 /// flow control is an empty queue followed by a flush; with flow control the line could stop at any time and the flush
 /// has no limit, so the adapter is given the time of 128 octets (at most half a second) instead, and the last octets
-/// could be lost. Not run on Windows, nor was it tried whether `CloseHandle` of a driver can wait for the line.
+/// could be lost.
+/// WCH's driver was seen to go on counting the octets of a `write` that was called off: a `close` right after it took
+/// 30.0 s (CH343 and CH340, XOFF), so call `discard_output` first to close at once. After a `discard_output` that
+/// worked, what the driver counts at that moment is not waited for, and nothing is flushed while it goes on counting it.
+/// That `close` is then quick there was not run on Windows: without this rule it had not returned after about 28 s.
 /// A port whose driver did not give a request up (see `read`) is only closed, with no flush and no waiting of this
 /// library. It is not known whether `CloseHandle` then returns, whether the port becomes free, or whether the program
 /// can end while the request is still there.

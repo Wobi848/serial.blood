@@ -46,8 +46,8 @@ MS/TP in `bacnet.blood` and later `modbus.blood`; it knows nothing of either.
 
 ## After 0.3.0
 
-- Windows: `write` and `close` keep their limits on a line that flow control has stopped. Not run on Windows yet; the
-  results below were measured with the synchronous calls of 0.3.0.
+- Windows: `write` and `close` keep their limits on a line that flow control has stopped. Run on Windows, see below;
+  the rule for `close` after `discard_output` was added after that run and was not run there.
 
 ## Decided
 
@@ -82,6 +82,10 @@ For Windows:
   call would return only if the driver obeyed.
 - **`write` goes out in pieces,** so that its length follows the speed and the limit. Nothing of a piece that was
   called off is written again.
+- **What the driver counts right after `discard_output` is not there.** WCH's driver went on counting the 200 octets
+  of a `write` that was called off. `output_waiting` and `close` take that count off until it falls; while it is there,
+  `close` does not flush. A plain `close` after such a `write` still waits its 30 s: the library does not guess that
+  octets are gone which nobody threw away.
 - **`close` watches the driver's queue for up to 30 s** and throws away what is left then. `FlushFileBuffers` has no
   limit, so it is called only when the port is set without flow control; else the adapter gets a little time.
 - **The calls sit behind private services**, so that order, errors and pieces are tested on every system against a
@@ -143,11 +147,29 @@ other:
 - `set_rts` and `set_dtr` were accepted by both drivers; the pins are not wired, so their effect was not seen. The
   RS-485 mode is `Unsupported`.
 
+With the overlapped reads and writes, run again on Windows 11 with the same two adapters and WCH's drivers, in both
+directions:
+
+- `port_tool pair` passed all steps, with times within a few ms of those above; `write` of 10000 octets at 38400 baud
+  came back after 2584.6 ms.
+- `read` with a limit of 0, 1, 20 and 500 ms and nothing there came back after 0.04, 2, 21 and 500 ms.
+- 5N1, 6N1, 7N1, 8N1, 8M1 and 8S1 were right.
+- With a limit of 0 or 5 ms `write` of 4000 octets gave `WriteTimeout` with `written` 32, and 32 octets arrived.
+- `XonXoff`, the line stopped by XOFF: `write` of 200 octets with a limit of 1 s gave `WriteTimeout` with `written` 0
+  after 1100 ms; 64 octets written after `discard_output` all arrived. `output_waiting` stayed at 200. A plain `close`
+  then took 30.0 s and returned. After `discard_output`, `close` had not returned when the test was killed about 28 s
+  into it: most likely, not proven, the driver goes on counting after the purge.
+- `RtsCts` with CTS off: `write` of 64 octets succeeded after 0.2 ms, nothing arrived, `output_waiting` was 0, and
+  `discard_output` and `close` were quick.
+- A break arrived as one octet 0, and the message after it was right.
+- With RTS and DTR released, a change of speed and data both ways worked. The pins are not wired, so nothing is known
+  about the lines themselves.
+
 ## Not shown yet
 
-On Windows, with this library: the overlapped reads and writes, unplugging, flow control, breaks, marked errors (the library refuses them), reading the
-input lines, `input_waiting` and `output_waiting`, what happens to the lines and to a stopped line at `close`, FTDI and
-`usbser`.
+On Windows: `close` after `discard_output` with the count taken off, a request that the driver does not give up,
+unplugging, `drain` and `set_break(true)` on a stopped line, the input lines with something wired to them,
+`input_waiting` and `output_waiting` on FTDI, and `usbser` with the overlapped calls.
 
 - Control lines and `hang_up_on_close` on the wires: both adapters took every call, but nothing was joined to the pins.
 - Flow control that stops a line, and a mark for an error or break: neither adapter did either (see above).

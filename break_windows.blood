@@ -1,5 +1,5 @@
-/// A break on Windows, by `SetCommBreak` and `ClearCommBreak`. Tested against a stand-in for the calls. Linked on
-/// Windows; a break was not tried on adapters there.
+/// A break on Windows, by `SetCommBreak` and `ClearCommBreak`. Tested against a stand-in for the calls. Run on
+/// Windows with a CH343 and a CH340 and WCH's drivers: see `Port.set_break`.
 namespace serial
 
 /// Like `WinCalls`, for a break.
