@@ -17,16 +17,40 @@ priv fn list_ports() needs { serial.System, std.sys.Fs, std.sys.Stdio } fails { 
     for port in ports { say(port_line(port))? }
 }
 
-/// Prints what arrives until the line or the output fails, with errors and breaks marked. Writes nothing; with
-/// XON/XOFF the driver may send its two octets.
+/// Opens the port with errors and breaks marked, or without marks where the library refuses that (Windows).
+priv fn open_listening(path: str, settings: serial.Settings) -> serial.Port
+    needs { serial.System, std.sys.Poll } fails { serial.Error }
+{
+    let marked = settings
+    marked.line_errors = .Marked
+    match try serial.open(path, marked) {
+        .Ok(port) => port,
+        .Err(.Refused { setting: .LineErrors }) => serial.open(path, settings)?,
+        .Err(error) => fail error,
+    }
+}
+
+/// The octets of one read, taken apart when the port marks them; without marks every octet is data.
+priv fn take_apart(marked: bool, mut decoder: serial.MarkDecoder, arrived: [u8], mut good: std.bytes.Bytes,
+    mut bad: Vec<serial.BadOctet>)
+{
+    if marked { decoder.decode(arrived, mut good, mut bad) } else { good.push_bytes(arrived) }
+}
+
+/// Prints what arrives until the line or the output fails, with errors and breaks marked where the port can do that,
+/// and says so where it cannot. Writes nothing; with XON/XOFF the driver may send its two octets.
 priv fn listen(line: Line) needs { serial.System, std.sys.Poll, std.sys.Stdio } fails { serial.Error, std.sys.IoError } {
     let settings = line.settings
-    settings.line_errors = .Marked
-    let port = serial.open(line.path, settings)?
+    let port = open_listening(line.path, settings)?
     defer port.close()
+    let marked = port.settings().line_errors == serial.LineErrors.Marked
     let sent = if settings.flow == serial.FlowControl.XonXoff { "only XON and XOFF may be sent" } else { "nothing is sent" }
     say("Listening on ${line.path}; $sent. End with Ctrl-C.")?
-    say("!XX is an octet with a wrong parity or frame, !00 also a break, where the driver reports them.")?
+    if marked {
+        say("!XX is an octet with a wrong parity or frame, !00 also a break, where the driver reports them.")?
+    } else {
+        say("Errors and breaks cannot be marked on this port: the octets are shown as they arrive, without !.")?
+    }
     let arrived = std.bytes.Bytes.new()
     let decoder = serial.MarkDecoder.new()
     let good = std.bytes.Bytes.new()
@@ -37,7 +61,7 @@ priv fn listen(line: Line) needs { serial.System, std.sys.Poll, std.sys.Stdio } 
         if port.read(mut arrived, SECOND)? == 0 { continue }
         good.clear()
         bad.clear()
-        decoder.decode(arrived.view_of(), mut good, mut bad)
+        take_apart(marked, mut decoder, arrived.view_of(), mut good, mut bad)
         // A read may end within a mark.
         if good.len() == 0 && bad.is_empty() { continue }
         let now = std.perf.now_ns()

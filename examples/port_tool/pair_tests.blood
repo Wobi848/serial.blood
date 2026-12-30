@@ -1,6 +1,16 @@
 /// What of `pair` shows without two joined ports. No real port is opened.
 namespace port_tool
 
+test "pair on COM ports that cannot exist warns and stops" {
+    provide { serial.System, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.SystemFs, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        assert run(["pair", "COM99999", "COM99998"]) == 1
+        let output = std.sys.Stdio.Capture.stdout_text()?
+        assert output.starts_with("WARNING: pair SENDS on COM99999 and COM99998") && !output.contains("8N1")
+        assert std.sys.Stdio.Capture.stderr_text()? == "There is no serial port COM99999.\n"
+    }
+}
+
+@target(os: "linux")
 test "pair warns before it touches the ports and stops when one is not there" {
     provide { serial.System, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.SystemFs, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
         assert run(["pair", "/dev/serial-blood-none", "/dev/null"]) == 1

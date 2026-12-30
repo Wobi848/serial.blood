@@ -107,6 +107,10 @@ pub fn closes_in_time(taken_ns: u64, computed_ns: u64) -> bool {
     taken_ns <= std.u64.saturating_add(computed_ns, 1_000_000_000)
 }
 
+/// Whether `write` itself took at least half the time of the octets on the line: then what `close` takes says
+/// nothing about output that was waiting.
+pub fn waited_in_write(write_ns: u64, computed_ns: u64) -> bool { write_ns >= computed_ns / 2 }
+
 /// What the driver did when `close` came after `discard_output`: in less than a second it did not wait for the line.
 /// Waiting all the same is the driver's way and no failure; none when `close` took longer than `closes_in_time`.
 pub fn after_discard(taken_ns: u64, computed_ns: u64) -> Option<str> {

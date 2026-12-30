@@ -14,7 +14,7 @@ priv fn run(arguments: [str]) -> u8
     needs { serial.System, std.sys.Clock, std.sys.Fs, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks }
 {
     let .Some(command) = command_of(arguments) else {
-        std.sys.Stdio.eprintln(USAGE)
+        std.sys.Stdio.eprintln(usage(std.os.target() is .Windows))
         return 2
     }
     let subject = match command {

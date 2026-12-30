@@ -1,5 +1,5 @@
-/// A break on Windows, by `SetCommBreak` and `ClearCommBreak`. Translated on Linux and tested there against a stand-in
-/// for the calls; not linked or run on Windows, nor tried on adapters.
+/// A break on Windows, by `SetCommBreak` and `ClearCommBreak`. Tested against a stand-in for the calls. Linked on
+/// Windows; a break was not tried on adapters there.
 namespace serial
 
 /// Like `WinCalls`, for a break.

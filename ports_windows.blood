@@ -1,6 +1,6 @@
 /// The list of ports on Windows: SetupAPI for the present devices of the class Ports, then the DOS device names and
-/// `SERIALCOMM` for the COM ports that are not among them. No port is opened. Translated on Linux and tested there
-/// against a stand-in for the calls; it has not been linked or run on Windows.
+/// `SERIALCOMM` for the COM ports that are not among them. No port is opened. Tested against a stand-in for the calls,
+/// and run on Windows 11 with a CH343 and a CH340 (WCH's drivers).
 namespace serial
 
 /// `GUID_DEVCLASS_PORTS`, {4D36E978-E325-11CE-BFC1-08002BE10318}, as four numbers.

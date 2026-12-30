@@ -3,6 +3,11 @@ namespace port_tool
 
 priv const USAGE: str = "usage: port_tool list | port_tool lines PORT | port_tool listen PORT BAUD [FORMAT [FLOW]] | port_tool loop PORT BAUD [FORMAT [FLOW]] | port_tool pair PORT_A PORT_B  (FORMAT: 5 to 8, N, E, O, M or S, 1 or 2; default 8N1; FLOW: rtscts or xonxoff)"
 
+/// The usage line, on Windows with how a port is named there.
+pub fn usage(windows: bool) -> str {
+    if windows { "$USAGE  (PORT is a COM port, such as COM3)" } else { USAGE }
+}
+
 /// A port and how to set it.
 @derive(Eq, Show)
 pub struct Line {

@@ -19,6 +19,7 @@ priv struct FakeList {
     priv error_device: i32 = 259
     priv error_dos: i32 = 0
     priv error_key: i32 = 0
+    priv error_value: i32 = 0
     /// The units that the DOS names are said to need.
     priv dos_needs: u64 = 0
     priv open_sets: std.sync.Atomic<u32>
@@ -87,6 +88,7 @@ priv layer Devices(state: view FakeList): WinList {
         9
     }
     fn serialcomm_value(key: u64, index: u32, mut into: [u16; 512]) -> bool fails { std.os.Errno } {
+        answer(state.error_value)?
         if index.to_u64() >= state.serialcomm.len() { fail std.os.Errno { code: 259 } }
         let value = state.serialcomm[index.to_u64()].clone()
         if value == "too long" { fail std.os.Errno { code: 234 } }
@@ -112,9 +114,12 @@ priv const CH340: FakeDevice = FakeDevice {
 
 /// The list of the stand-in, which must have closed what it opened.
 priv fn listed(state: FakeList) -> Vec<PortInfo> fails { Error } {
-    let ports = provide { Devices(state) } { list_with()? }
+    let result = try { provide { Devices(state) } { list_with()? } }
     assert state.open_sets.load(.SeqCst) == 0 && state.open_keys.load(.SeqCst) == 0
-    ports
+    match move result {
+        .Ok(ports) => ports,
+        .Err(error) => fail error,
+    }
 }
 
 priv fn list_error(state: FakeList) -> Option<Error> {
@@ -224,6 +229,11 @@ test "a computer without SERIALCOMM still lists, other failures are errors" {
     state.error_key = 5
     assert list_error(state) == .Some(Error.Denied)
     state.error_key = 0
+    state.error_value = 5
+    assert list_error(state) == .Some(Error.Denied)
+    state.error_value = 31
+    assert list_error(state) == .Some(Error.System { code: 31 })
+    state.error_value = 0
     state.error_dos = 31
     assert list_error(state) == .Some(Error.System { code: 31 })
     state.error_dos = 122

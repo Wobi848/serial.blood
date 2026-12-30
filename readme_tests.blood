@@ -23,8 +23,8 @@ pub fn main() needs { std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
     }
 }
 
-fn print_ports() needs { std.sys.Fs, std.sys.Stdio } fails { serial.Error, std.sys.IoError } {
-    for port in serial.list()? {
+fn print_ports() needs { serial.System, std.sys.Fs, std.sys.Stdio } fails { serial.Error, std.sys.IoError } {
+    for port in serial.list_ports()? {
         let name = port.product ?? ""
         std.sys.Stdio.write_out("${port.path}  $name\n")?
     }
@@ -40,7 +40,7 @@ fn advice(error: serial.Error) -> str {
         .Refused { setting } => "the driver does not take this setting: $setting"
         .Disconnected => "the port is gone: close it, then open it again once it is back"
         .WriteTimeout { written } => "the line took nothing more after $written octets"
-        .System { code } => "the operating system reports errno $code"
+        .System { code } => "the operating system reports error $code"
     }
 }
 
@@ -70,7 +70,7 @@ test "the README example sends its question, returns the answer and closes the p
 
 @target(os: "linux")
 test "the README prints no port on a computer without any" {
-    provide { std.sys.MemFs, std.sys.SystemStdio } { print_ports()? }
+    provide { System, std.sys.MemFs, std.sys.SystemStdio } { print_ports()? }
 }
 
 @target(os: "linux")

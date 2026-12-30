@@ -12,10 +12,19 @@ test "wrong arguments give the usage line and exit status 2" {
 test "an error of the library is a sentence and exit status 1" {
     provide { serial.System, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.SystemFs, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
         assert run(["listen", "/dev/null", "9600"]) == 1
-        assert std.sys.Stdio.Capture.stderr_text()? == "/dev/null is not a serial port.\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == "${sentence(.NotSerial, "/dev/null")}\n"
     }
 }
 
+test "loop on a COM port that cannot exist warns and says there is none" {
+    provide { serial.System, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.SystemFs, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        assert run(["loop", "COM99999", "9600"]) == 1
+        assert std.sys.Stdio.Capture.stdout_text()?.starts_with("WARNING: loop SENDS on COM99999")
+        assert std.sys.Stdio.Capture.stderr_text()? == "There is no serial port COM99999.\n"
+    }
+}
+
+@target(os: "linux")
 test "loop warns before it touches the port" {
     provide { serial.System, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.SystemFs, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
         assert run(["loop", "/dev/serial-blood-none", "9600"]) == 1
@@ -25,6 +34,7 @@ test "loop warns before it touches the port" {
     }
 }
 
+@target(os: "linux")
 test "on a line that gives nothing back every octet is an error after the computed time and the margin" {
     // A new pseudo-terminal whose other side stays locked: what is sent goes nowhere.
     // All parts of this test stand here because `/dev/ptmx` can be held by one port at a time.
@@ -44,4 +54,15 @@ test "on a line that gives nothing back every octet is an error after the comput
         assert tally.sent == 256 && tally.received == 0 && tally.errors == 256
         assert tally.computed_ns == 22_222_223
     }
+}
+
+test "without marks an 0xFF is data like any other" {
+    let decoder = serial.MarkDecoder.new()
+    let good = std.bytes.Bytes.new()
+    let bad: Vec<serial.BadOctet> = []
+    take_apart(false, mut decoder, [0xFF, 0, 0x41], mut good, mut bad)
+    assert good.view_of() == [0xFF, 0, 0x41] && bad.is_empty()
+    good.clear()
+    take_apart(true, mut decoder, [0xFF, 0, 0x41], mut good, mut bad)
+    assert good.len() == 0 && bad.len() == 1
 }

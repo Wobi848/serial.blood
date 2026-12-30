@@ -1,11 +1,11 @@
 # serial.blood
 
-Serial ports for [Blood](https://github.com/anomalyco/blood), in Blood alone: no `stty`, no other program, no C code.
+Serial ports for [Blood](https://github.com/anomalyco/blood), in Blood alone: no `stty` or other program, no C code.
 The speed is a number, so 76800 or 250000 baud work if the adapter can make them.
 
-**State: pre-alpha, Linux only, built with Blood 0.0.26.** Tested on x86-64 with a WCH CH343 (`cdc_acm`) and a
-WCH CH340 (`ch341`) RS-485 adapter, up to 115200 baud. Not tested: arm64, other adapters and drivers (FTDI, CP210x),
-faster speeds, a long line, the RS-485 mode, wired control lines. What is new: [CHANGELOG.md](CHANGELOG.md).
+**State: pre-alpha, Linux and Windows, built with Blood 0.0.26.** Tested on x86-64 with WCH CH343 and CH340 RS-485
+adapters up to 115200 baud. Not tested: arm64, FTDI, CP210x, faster speeds, a long line, RS-485 mode, control lines on
+wires. Windows and `list_ports` are newer than the tag v0.2.0 below. What is new: [CHANGELOG.md](CHANGELOG.md).
 
 ## Add it to a package
 
@@ -50,36 +50,38 @@ pub fn main() needs { std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
 }
 ```
 
-`Settings { baud: 38400 }` is 8N1, without flow control; `port.change` sets an open port anew. The rest:
+`Settings { baud: 38400 }` is 8N1 without flow control; `port.change` sets it anew. The rest:
 - `data_bits` `.Five` to `.Eight`, `parity` `.None`, `.Even`, `.Odd`, `.Mark`, `.Space`, `stop_bits` `.One`, `.Two`.
 - `flow` `.RtsCts` or `.XonXoff` (not for binary data: takes out 0x11 and 0x13). Both test adapters ignored a 0x13.
 - `line_errors: .Marked` marks wrong parity, frame errors and breaks where the driver reports them (neither test adapter
   did); `MarkDecoder` takes the marks apart. `hang_up_on_close: true` lowers DTR and RTS on close.
-- `set_rts`, `set_dtr`, `input_lines` (CTS, DSR, DCD, RI); Linux raises DTR and RTS when a port is opened.
-- `input_waiting` (counts at most 4095), `output_waiting` (what the driver says is still to send).
+- `set_rts`, `set_dtr`, `input_lines` (CTS, DSR, DCD, RI); opening a port raises DTR and RTS.
+- `input_waiting` (Linux counts at most 4095), `output_waiting` (what the driver says is still to send).
 - `set_break(true)` holds the line until `set_break(false)`. `drain` first: a break may destroy octets on their way.
-- `set_rs485(.Some(serial.Rs485 {}))` and `rs485`: the kernel's RS-485 mode, for ports built into a computer.
-  It stays on after `close`, and while on, `set_rts` and `set_dtr` do not reach the driver.
+- `set_rs485(.Some(serial.Rs485 {}))`, `rs485`: Linux's RS-485 mode. It stays on after `close`, and blocks `set_rts`.
 
 ## List the ports
 
-`serial.list()` reads `/sys`, opens no port and needs no `serial.System`: USB adapters first. A `PortInfo` has `path`,
-`usb`, `manufacturer`, `product`, `serial_number`, `vendor_id`, `product_id` and `by_id` (stays when plugged in again).
+`serial.list_ports()` opens no port; USB adapters first. `serial.list()` needs no `serial.System`, but is Linux only.
+A `PortInfo` has `path`, `usb`, `manufacturer`, `product`, `serial_number`, `vendor_id`, `product_id` and `by_id`.
 
 ```rust
-fn print_ports() needs { std.sys.Fs, std.sys.Stdio } fails { serial.Error, std.sys.IoError } {
-    for port in serial.list()? {
+fn print_ports() needs { serial.System, std.sys.Fs, std.sys.Stdio } fails { serial.Error, std.sys.IoError } {
+    for port in serial.list_ports()? {
         let name = port.product ?? ""
         std.sys.Stdio.write_out("${port.path}  $name\n")?
     }
 }
 ```
 
-## port_tool
+## port_tool and Windows
 
-[examples/port_tool](examples/port_tool) has `list`, `lines PORT` (switches RTS and DTR, shows the inputs),
-`listen` (prints what arrives, errors marked), `loop` (one port, TX joined to RX) and `pair PORT_A PORT_B`
-(two adapters joined A to A, B to B). `loop` and `pair` **send**: never use them, or `lines`, on a plant.
+[examples/port_tool](examples/port_tool): `list`, `lines PORT` (switches RTS and DTR), `listen`, `loop` (TX joined to
+RX) and `pair PORT_A PORT_B` (two adapters, A to A, B to B). `loop` and `pair` **send**: not on a plant, nor `lines`.
+On Windows a `path` is a COM port such as `COM3`. `.Marked` and `hang_up_on_close` are `Refused`, the RS-485 mode is
+`Unsupported`, as is `set_rts` with `.RtsCts`. `write` returns only when nearly all is sent: give it at least the time
+the octets take. A port in use and a missing right are both `InUse`. Not tried: unplugging, flow
+control, breaks, inputs.
 
 ## Errors
 
@@ -96,25 +98,23 @@ fn advice(error: serial.Error) -> str {
         .Refused { setting } => "the driver does not take this setting: $setting"
         .Disconnected => "the port is gone: close it, then open it again once it is back"
         .WriteTimeout { written } => "the line took nothing more after $written octets"
-        .System { code } => "the operating system reports errno $code"
+        .System { code } => "the operating system reports error $code"
     }
 }
 ```
 
-- **Denied:** `sudo usermod -aG dialout "$USER"` (`uucp` on some distributions), then log in again.
-- **InUse:** a program that takes neither a lock nor `TIOCEXCL` is not noticed if it came first; root is not kept out.
-- **Unsupported** is not certain: some drivers accept a call and do nothing. **Refused:** settings are read back; a
-  speed may differ by 2 %. After a failed `change` or `set_rs485` set them again.
+- **Denied** (Linux): `sudo usermod -aG dialout "$USER"` (`uucp` on some distributions), then log in again.
+- **InUse** (Linux): a program with neither a lock nor `TIOCEXCL` is not noticed if it came first; root is not kept out.
+- **Unsupported** is not certain: some drivers accept a call and do nothing. **Refused:** settings are read back, speed ±2 %.
 
 ## Limits
 
 - `read` and `write` have your limit (that of `write` starts again whenever the port takes something). `drain`,
-  `set_break(true)` and `close` wait for the line without one; `close` at most the kernel's time, usually 30 s.
+  `set_break(true)` and `close` wait for the line without one; `close` usually at most 30 s.
 - With flow control the other end can stop the line: then `drain` and `set_break(true)` can wait forever.
-  `output_waiting` lets you look first; `discard_output` before `close` drops the output on `cdc_acm`, not `ch341`.
+  `output_waiting` lets you look first; `discard_output` before `close` works on `cdc_acm`, not on `ch341`.
 - `drain` can return early (70 ms at 9600 baud): allow for that before you switch the direction of the line.
-- Opening throws away what had arrived, and never makes the port the controlling terminal. A character with a
-  wrong parity may arrive as 0 or unchanged: only your protocol's checksum finds it.
+- Opening discards what had arrived. A wrong parity may arrive as 0 or unchanged: only your checksum finds it.
 - `Settings.duration_ns` and `bit_time_ns` give the time octets or bit times take (Modbus RTU, MS/TP).
 
 More: [docs/concept.md](docs/concept.md). To work on it: `blood check && blood lint && blood test`. MIT, see [LICENSE](LICENSE).

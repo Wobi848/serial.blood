@@ -58,3 +58,8 @@ test "a flow control argument may follow the format of listen and loop" {
     assert command_of(["listen", "/dev/x", "9600", "8N1", "rtscts"]) == .Some(Command.Listen { line: move rts })
     assert command_of(["loop", "/dev/x", "9600", "8E1", "xonxoff"]) == .Some(Command.Loop { line: move xon })
 }
+
+test "the usage of Windows says how a port is named there" {
+    assert usage(true).starts_with(usage(false)) && usage(true).contains("COM3")
+    assert usage(false).starts_with("usage: port_tool") && !usage(false).contains("COM")
+}

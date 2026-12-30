@@ -80,3 +80,8 @@ test "only an octet nobody sent fails the parity step" {
     assert Fates { zeroed: 2, unchanged: 3, missing: 1 }.text() == "2 reported as 0, 3 passed on unchanged, 1 missing"
     assert Fates { other: 4 }.text() == "0 reported as 0, 0 passed on unchanged, 0 missing, 4 neither sent nor 0"
 }
+
+test "a write that took half the time on the line or more had waited for it" {
+    assert waited_in_write(2_584_500_000, 2_604_200_000) && waited_in_write(2_000_000_000, 4_000_000_000)
+    assert !waited_in_write(1_999_999_999, 4_000_000_000) && !waited_in_write(1_000_000, 4_166_700_000)
+}
