@@ -1,0 +1,17 @@
+# Roadmap
+
+| Version | Contents | State |
+|---|---|---|
+| 0.1.0 | Linux: open, set, read, write, close, list the ports; any speed; `port_tool`; tested on two adapters | done |
+| 0.2.0 | Control lines: set RTS and DTR, read CTS, DSR, DCD and RI; what opening and closing do to them | done |
+| 0.2.0 | How many octets still wait to be read and to be sent | done |
+| 0.2.0 | Flow control: RTS/CTS and XON/XOFF | done |
+| 0.2.0 | RS-485 mode of the Linux kernel | done |
+| 0.2.0 | Mark and space parity, 5 and 6 data bits | done |
+| 0.2.0 | Marking characters that arrived with an error (`PARMRK`); lowering DTR and RTS at close (`HUPCL`) | done |
+| 0.2.0 | Sending a break | done |
+| 0.2.0 | USB vendor and product number in the list of ports | done |
+| 0.2.0 | `port_tool` and the docs for all of it, tried on adapters | done |
+| 0.3.0 | Windows | planned |
+| later | macOS (Apple silicon) | planned |
+| later | Offer the library to Blood, as a package or for `std` | planned |

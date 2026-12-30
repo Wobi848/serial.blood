@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
+
+More of what a serial port can do. Pre-alpha, Linux only. Tested on x86-64 with the same CH343 and CH340 RS-485 adapters
+as 0.1.0; what they showed and what not is in [docs/concept.md](docs/concept.md). The names of 0.1.0 are unchanged.
 
 - Control lines: `Port.set_rts` and `Port.set_dtr` set one of the two and leave the other; `Port.input_lines` reads
   CTS, DSR, DCD and RI as `InputLines`.

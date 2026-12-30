@@ -5,19 +5,19 @@ The speed is a number, so 76800 or 250000 baud work if the adapter can make them
 
 **State: pre-alpha, Linux only, built with Blood 0.0.26.** Tested on x86-64 with a WCH CH343 (`cdc_acm`) and a
 WCH CH340 (`ch341`) RS-485 adapter, up to 115200 baud. Not tested: arm64, other adapters and drivers (FTDI, CP210x),
-faster speeds, a long line, the RS-485 mode, wired control lines. New in `main`: [CHANGELOG.md](CHANGELOG.md).
+faster speeds, a long line, the RS-485 mode, wired control lines. What is new: [CHANGELOG.md](CHANGELOG.md).
 
 ## Add it to a package
 
 It declares system calls (`ffi`), which you must allow; `.Fs` is for the list of ports:
-`blood pkg add github:Wobi848/serial.blood@v0.1.0 --name serial --caps Fs --allow-ffi`, or by hand:
+`blood pkg add github:Wobi848/serial.blood@v0.2.0 --name serial --caps Fs --allow-ffi`, or by hand:
 
 ```text
 Package {
     name: "app"
     entry: "app.main"
     caps: [.Fs, .Stdio]
-    deps: [Dep { name: "serial", source: .Git { url: "https://github.com/Wobi848/serial.blood.git", tag: "v0.1.0" }, caps: [.Fs], allow_ffi: true }]
+    deps: [Dep { name: "serial", source: .Git { url: "https://github.com/Wobi848/serial.blood.git", tag: "v0.2.0" }, caps: [.Fs], allow_ffi: true }]
 }
 ```
 
