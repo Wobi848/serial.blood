@@ -1,0 +1,128 @@
+/// The overlapped requests of Windows, by which a read and a write end in time also when the driver does not end them.
+/// Tested against a stand-in for the calls. Run on Windows with a CH343 and a CH340 and WCH's drivers, which gave up
+/// every request that was called off; a request that is not given up was not seen there.
+///
+/// A synchronous `WriteFile` was seen not to return while the other end had stopped the line (WCH's driver), whatever
+/// `COMMTIMEOUTS` said. An overlapped one returns at once; this end waits on an event, up to its own limit, and then
+/// calls the request off. A second thread calling off a synchronous call was the other way: it still returns only if
+/// the driver gives the request up.
+///
+/// The kernel writes to the `OVERLAPPED` and reads or writes the octets until the request has ended. Both are
+/// therefore owned by the request (never the caller's slice), and a request that the driver does not give up is kept
+/// for as long as the program runs: its memory is never freed and never used again. A port with such a request is not
+/// used any more, so that a parked read cannot swallow what arrives later and no second request is ever parked. The box
+/// that keeps it is taken at `open`, before any request: there is no moment at which it could be missing.
+namespace serial
+
+priv const ERROR_IO_PENDING: u32 = 997
+priv const WAIT_OBJECT_0: u32 = 0
+priv const WAIT_TIMEOUT: u32 = 0x102
+
+/// How much longer than the limit that the driver was given this end waits, so that the driver can end the request
+/// itself and say what it did.
+priv const GRACE_NS: u64 = 100_000_000
+/// How long a request that was called off may take to end, once after `CancelIoEx` and once after `PurgeComm`.
+priv const CANCEL_WAIT_MS: u32 = 250
+
+/// What the kernel holds while a request runs. `overlapped` is a `struct OVERLAPPED` of 32 octets.
+priv struct Request {
+    priv overlapped: Vec<u64>
+    priv octets: Vec<u8>
+}
+
+/// How a request ended: the octets and the error that Windows reports, 0 for success. `cut` when this end called it
+/// off: then `count` may be too small.
+@derive(Copy)
+priv struct Ended {
+    priv count: u64
+    priv code: u32
+    priv cut: bool
+}
+
+priv fn keep_request(_request: Request) {}
+
+/// An empty box of `std.hot`, one for each port, for a request that may have to be kept.
+priv fn reserve_box() -> u64 fails { std.os.Errno } {
+    match std.hot.try_box_new_shared(request_of([])) {
+        .Ok(spare) => spare,
+        .Err(_) => fail std.os.Errno { code: ERROR_NOT_ENOUGH_MEMORY },
+    }
+}
+
+/// Gives back a box that nothing was kept in.
+priv fn release_box(spare: u64) { let _ = std.hot.try_box_drop<Request>(spare) }
+
+/// Keeps a request for good: a box that nobody takes out again is never freed, and the heap buffers do not move into
+/// it. The box is one port's alone and idle, so neither call can fail; if one did, it would end the program and free
+/// nothing.
+priv fn keep_in_box(spare: u64, move request: Request) {
+    let _ = std.hot.box_take<Request>(spare)
+    std.hot.box_put(spare, move request)
+}
+
+/// Fails when the port still has a request that the driver did not give up.
+priv fn usable(port: Port) fails { Error } {
+    if port.parked { fail Error.Disconnected }
+}
+
+/// A request for `octets`, which become its own.
+priv fn request_of(move octets: Vec<u8>) -> Request {
+    Request { overlapped: [0, 0, 0, 0], octets }
+}
+
+/// Puts the event into the `hEvent` of the `OVERLAPPED`, its fourth number on 64 bits.
+priv fn arm(mut request: Request, event: u64) {
+    request.overlapped[3] = event
+}
+
+/// The point up to which this end waits for a request whose driver was given the limit up to `deadline`.
+priv fn with_grace(deadline: u64) -> u64 {
+    let now = std.perf.now_ns()
+    let at = std.num.max(deadline, now)
+    if at > std.u64.MAX - GRACE_NS { std.u64.MAX } else { at + GRACE_NS }
+}
+
+/// Waits for the request that `started` with the given code, until `until`, then calls it off; `abort` is the
+/// `PurgeComm` flag for its direction, tried when `CancelIoEx` does not end it. `request` is emptied when it has to
+/// be kept, and the port is marked as `parked`: then the octets must not be looked at.
+priv fn settle(mut port: Port, event: u64, mut request: Request, started: u32, until: u64, abort: u32) -> Ended
+    needs { WinCalls, WinIo } {
+    let handle = port.handle
+    if started != 0 && started != ERROR_IO_PENDING {
+        // Nothing was queued: the kernel holds nothing.
+        WinIo.close_event(event)
+        return Ended { count: 0, code: started, cut: false }
+    }
+    let cut = false
+    loop {
+        let waited = WinIo.wait(event, timeout_ms(time_left(until)))
+        if waited == WAIT_OBJECT_0 { break }
+        if waited != WAIT_TIMEOUT || time_left(until) == 0 {
+            cut = true
+            break
+        }
+    }
+    if cut && !called_off(handle, event, mut request, abort) {
+        // The event stays open with the request.
+        let overlapped = std.mem.replace(mut request.overlapped, [])
+        let octets = std.mem.replace(mut request.octets, [])
+        WinIo.park(port.spare, Request { overlapped, octets })
+        port.parked = true
+        return Ended { count: 0, code: ERROR_OPERATION_ABORTED, cut: true }
+    }
+    let (count, code) = WinIo.result(handle, mut request.overlapped[0..4])
+    WinIo.close_event(event)
+    Ended { count, code, cut }
+}
+
+/// Asks the driver to give the request up and says whether it has ended.
+priv fn called_off(handle: u64, event: u64, mut request: Request, abort: u32) -> bool needs { WinCalls, WinIo } {
+    WinIo.cancel(handle, mut request.overlapped[0..4])
+    if WinIo.wait(event, CANCEL_WAIT_MS) == WAIT_OBJECT_0 { return true }
+    // Whether the call worked does not matter: the wait that follows says whether the request has ended.
+    let _ = try {
+        WinCalls.purge(handle, abort)?
+        true
+    } catch { std.os.Errno { .. } => false }
+    WinIo.wait(event, CANCEL_WAIT_MS) == WAIT_OBJECT_0
+}

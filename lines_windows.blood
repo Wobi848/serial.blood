@@ -1,5 +1,6 @@
 /// The control lines on Windows. Tested against a stand-in for the calls. On Windows, WCH's drivers accepted setting
-/// RTS and DTR of a CH343 and a CH340; the effect on the pins was not seen, and reading the inputs was not tried.
+/// RTS and DTR of a CH343 and a CH340; the pins are not wired, so
+/// nothing is known about the lines themselves, neither what is set nor what `input_lines` reads.
 namespace serial
 
 priv const SETRTS: u32 = 3
@@ -64,6 +65,7 @@ priv fn modem_lines_of(bits: u32) -> InputLines {
 /// driver `serial.sys` answers 87, others were not tried. So the driver is not asked.
 priv fn set_line_with(mut port: Port, line: Line, on: bool) needs { WinLines } fails { Error } {
     let driven = match line { .Rts => port.settings.flow == FlowControl.RtsCts, .Dtr => false }
+    usable(port)?
     if driven { fail Error.Unsupported }
     try { WinLines.escape(port.handle, line_function(line, on))? } catch {
         std.os.Errno { code } => fail control_error(code.to_u32())
@@ -75,6 +77,7 @@ priv fn set_line_with(mut port: Port, line: Line, on: bool) needs { WinLines } f
 }
 
 priv fn input_lines_with(port: Port) -> InputLines needs { WinLines } fails { Error } {
+    usable(port)?
     let bits = try { WinLines.modem_status(port.handle)? } catch {
         std.os.Errno { code } => fail control_error(code.to_u32())
     }

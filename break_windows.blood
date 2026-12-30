@@ -1,5 +1,5 @@
-/// A break on Windows, by `SetCommBreak` and `ClearCommBreak`. Tested against a stand-in for the calls. Linked on
-/// Windows; a break was not tried on adapters there.
+/// A break on Windows, by `SetCommBreak` and `ClearCommBreak`. Tested against a stand-in for the calls. Run on
+/// Windows with a CH343 and a CH340 and WCH's drivers: see `Port.set_break`.
 namespace serial
 
 /// Like `WinCalls`, for a break.
@@ -23,6 +23,7 @@ priv layer WinBreak.Kernel: WinBreak needs { System } {
 
 /// Before a break starts the output is flushed, as `drain` does, so that it waits as it does on Linux.
 priv fn set_break_with(mut port: Port, on: bool) needs { WinBreak } fails { Error } {
+    usable(port)?
     try {
         if on {
             WinBreak.flush(port.handle)?

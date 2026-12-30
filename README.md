@@ -81,7 +81,7 @@ fn print_ports() needs { serial.System, std.sys.Fs, std.sys.Stdio } fails { seri
 RX) and `pair PORT_A PORT_B` (two joined adapters). `loop` and `pair` **send**: not on a plant, nor `lines`. On Windows
 a `path` is a COM port such as `COM3`. `.Marked` and `hang_up_on_close` are `Refused`, the RS-485 mode is `Unsupported`,
 as is `set_rts` with `.RtsCts`. `write` returns only when nearly all is sent: give it the time the octets take and a
-margin. A port in use and a missing right are both `InUse`. Untried: unplugging, flow control, breaks, inputs.
+margin. A port in use and a missing right are both `InUse`. Untried: unplugging, input lines on wires.
 
 ## Errors
 

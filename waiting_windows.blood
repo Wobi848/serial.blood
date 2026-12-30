@@ -1,5 +1,6 @@
 /// The waiting octets on Windows, from the `COMSTAT` of `ClearCommError`. Tested against a stand-in for the call.
-/// Linked on Windows; `input_waiting` and `output_waiting` were not tried on adapters there.
+/// Run on Windows with a CH343 and a CH340 and WCH's drivers. There the driver went on counting the octets of a write
+/// that was called off, and after `discard_output` it is expected to (see `above_stale`).
 namespace serial
 
 priv const COMSTAT_AT_IN_QUEUE: u64 = 4
@@ -22,10 +23,43 @@ priv layer WinQueues.Kernel: WinQueues needs { System } {
 
 /// The number at `at` of the `COMSTAT` of the port.
 priv fn comstat_count(port: Port, at: u64) -> u64 needs { WinQueues } fails { Error } {
+    usable(port)?
     let status = try { WinQueues.comm_status(port.handle)? } catch {
         std.os.Errno { code } => fail windows_error(code.to_u32())
     }
     u32_at(status, at).to_u64()
+}
+
+/// What the driver counts in `count` above the `stale` octets; a count below them lowers them.
+priv fn above_stale(stale: std.sync.Atomic<u64>, count: u64) -> u64 {
+    let base = std.num.min(stale.load(.SeqCst), count)
+    stale.store(base, .SeqCst)
+    count - base
+}
+
+/// The octets that wait to be sent, for `write` and `close`.
+priv fn waiting_now(handle: u64, stale: std.sync.Atomic<u64>) -> u64 needs { WinCalls } fails { std.os.Errno } {
+    above_stale(stale, WinCalls.output_queue(handle)?)
+}
+
+/// Lowers the stale octets to the driver's count, when that is less; whether the driver could say.
+priv fn lowered_stale(port: Port) -> bool needs { WinCalls } {
+    try {
+        let _ = waiting_now(port.handle, port.stale)?
+        true
+    } catch { std.os.Errno { .. } => false }
+}
+
+/// After the output was thrown away, all that the driver still counts is stale. When it cannot say, nothing changes.
+priv fn marked_stale(port: Port) -> bool needs { WinCalls } {
+    try {
+        port.stale.store(WinCalls.output_queue(port.handle)?, .SeqCst)
+        true
+    } catch { std.os.Errno { .. } => false }
+}
+
+priv fn output_waiting_with(port: Port) -> u64 needs { WinQueues } fails { Error } {
+    above_stale(port.stale, comstat_count(port, COMSTAT_AT_OUT_QUEUE)?)
 }
 
 priv fn windows_input_waiting(port: Port) -> u64 needs { System } fails { Error } {
@@ -33,5 +67,5 @@ priv fn windows_input_waiting(port: Port) -> u64 needs { System } fails { Error 
 }
 
 priv fn windows_output_waiting(port: Port) -> u64 needs { System } fails { Error } {
-    provide { WinQueues.Kernel } { comstat_count(port, COMSTAT_AT_OUT_QUEUE)? }
+    provide { WinQueues.Kernel } { output_waiting_with(port)? }
 }

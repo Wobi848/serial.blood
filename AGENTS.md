@@ -9,7 +9,8 @@ What it does, what was decided and what comes later: `docs/concept.md`.
 - More of `Port`: `lines.blood` (control lines), `waiting.blood` (waiting octets), `break.blood`, `rs485.blood` (RS-485 mode);
   `marked.blood` (public: `MarkDecoder`, pure)
 - `*_linux.blood` and `*_windows.blood` (private): the calls of each system behind `linux_x` and `windows_x`, which the
-  public function picks by `std.os.target()`; `dcb.blood` (private: settings and time limits as Windows takes them, pure)
+  public function picks by `std.os.target()`; `overlapped_windows.blood` (private: ending the requests of Windows),
+  `errors_windows.blood` (private: COM names and error codes, pure); `dcb.blood` (private: settings and time limits as Windows takes them, pure)
 - `*_tests.blood` beside the files (`pty_tests.blood` makes the pseudo-terminals); `examples/` are workspace members of
   their own; `docs/`; `.github/workflows/ci.yml` pins the compiler and its checksum (change with `workspace.blood`);
   `blood-lint.json` names the types that are move-only on purpose

@@ -1,0 +1,68 @@
+/// The name of a COM port and what the codes of Windows mean on a port. Pure.
+namespace serial
+
+priv const ERROR_INVALID_FUNCTION: u32 = 1
+priv const ERROR_FILE_NOT_FOUND: u32 = 2
+priv const ERROR_PATH_NOT_FOUND: u32 = 3
+priv const ERROR_ACCESS_DENIED: u32 = 5
+priv const ERROR_NOT_ENOUGH_MEMORY: i32 = 8
+priv const ERROR_BAD_COMMAND: u32 = 22
+priv const ERROR_GEN_FAILURE: u32 = 31
+priv const ERROR_SHARING_VIOLATION: u32 = 32
+/// What `usbser` gave for a write that ran into its limit (measured).
+priv const ERROR_SEM_TIMEOUT: u32 = 121
+priv const ERROR_NO_SUCH_DEVICE: u32 = 433
+priv const ERROR_OPERATION_ABORTED: u32 = 995
+priv const ERROR_DEVICE_NOT_CONNECTED: u32 = 1167
+priv const ERROR_DEVICE_REMOVED: u32 = 1617
+
+/// The path for `CreateFileW`, ending in 0, for `COM3` or `\\.\COM3`, in any case of letters; `.None` for any other
+/// text, so that no file of that name is opened.
+priv fn windows_path(path: str) -> Option<Vec<u16>> {
+    let prefix = "\\\\.\\"
+    let start = if path.starts_with(prefix) { prefix.len() } else { 0 }
+    if path.len() < start + 4 { return .None }
+    for (at, lower) in [(0u64, 99u8), (1, 111), (2, 109)] {
+        // 0x20 turns an ASCII capital into its small letter.
+        if path.byte(start + at) | 0x20 != lower { return .None }
+    }
+    let wide: Vec<u16> = []
+    for i in 0..prefix.len() { wide.push(prefix.byte(i).to_u16()) }
+    for letter in [67u16, 79, 77] { wide.push(letter) }
+    for i in (start + 3)..path.len() {
+        let digit = path.byte(i)
+        if digit < '0' || digit > '9' { return .None }
+        wide.push(digit.to_u16())
+    }
+    wide.push(0)
+    .Some(move wide)
+}
+
+/// Whether `code` is taken to mean that the adapter is gone. Nothing was unplugged while this code was tried. Others
+/// have reported 5, 22, 31 and 1167 after unplugging, and Chromium takes 1617 so; 433 and 995 are guesses. On a port
+/// that is open, and so held by this program, 5 cannot mean that another one has it.
+priv fn windows_gone(code: u32) -> bool {
+    code == ERROR_ACCESS_DENIED || code == ERROR_BAD_COMMAND || code == ERROR_GEN_FAILURE
+        || code == ERROR_NO_SUCH_DEVICE || code == ERROR_OPERATION_ABORTED || code == ERROR_DEVICE_NOT_CONNECTED
+        || code == ERROR_DEVICE_REMOVED
+}
+
+priv fn windows_open_error(code: u32) -> Error {
+    if code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND || code == ERROR_NO_SUCH_DEVICE
+        || code == ERROR_DEVICE_NOT_CONNECTED {
+        return .NotFound
+    }
+    // Windows gives 5 for a port that is open elsewhere and for a missing right: see `Error.InUse`.
+    if code == ERROR_ACCESS_DENIED || code == ERROR_SHARING_VIOLATION { return .InUse }
+    .System { code: code.to_i32() }
+}
+
+/// The error of a port that was open and worked before.
+priv fn windows_error(code: u32) -> Error {
+    if windows_gone(code) { .Disconnected } else { .System { code: code.to_i32() } }
+}
+
+/// The error of setting a port that was just opened.
+priv fn windows_setup_error(code: u32) -> Error {
+    if code == ERROR_INVALID_FUNCTION { .NotSerial } else { windows_error(code) }
+}
