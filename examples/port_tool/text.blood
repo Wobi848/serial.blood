@@ -90,15 +90,18 @@ pub fn port_line(port: serial.PortInfo) -> str {
 
 /// What went wrong with `subject`, as a sentence.
 pub fn sentence(error: serial.Error, subject: str) -> str {
-    sentence_for(error, subject, std.os.target() is .Windows)
+    sentence_for(error, subject, std.os.target())
 }
 
-/// The sentence as it is on Windows or not.
-pub fn sentence_for(error: serial.Error, subject: str, windows: bool) -> str {
+/// The sentence as it is on the system `os`.
+pub fn sentence_for(error: serial.Error, subject: str, os: std.os.Os) -> str {
+    let windows = os is .Windows
     match error {
         .NotFound => "There is no serial port $subject.",
         .Denied => if windows {
             "Windows denied access to $subject."
+        } else if os is .MacOs {
+            "You may not open $subject."
         } else {
             "You may not open $subject; on most Linux systems your user has to be in the group dialout (or uucp)."
         },
@@ -109,6 +112,8 @@ pub fn sentence_for(error: serial.Error, subject: str, windows: bool) -> str {
         },
         .NotSerial => if windows {
             "$subject is not a serial port; on Windows name one like COM3."
+        } else if os is .MacOs {
+            "$subject is not a serial port; on macOS name one like /dev/cu.usbserial-0001."
         } else {
             "$subject is not a serial port."
         },

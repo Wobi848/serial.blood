@@ -34,6 +34,33 @@ pub shareable extern service System {
     priv fn bsd_ioctl_octets(fd: i32, request: u64, ...@ptr mut argument: [u8]) -> i32 fails { std.os.Errno } = "ioctl";
     @target(os: "macos")
     priv fn bsd_ioctl_number(fd: i32, request: u64, ...number: u64) -> i32 fails { std.os.Errno } = "ioctl";
+    // The list of ports of macOS: IOKit and CoreFoundation; a `CF...Ref` is a `u64`, an IOKit object a `u32`.
+    @target(os: "macos")
+    priv fn io_matching(class: std.ffi.CStr) -> u64 = "IOServiceMatching";
+    @target(os: "macos")
+    priv fn io_services(main_port: u32, matching: u64, mut iterator: u32) -> i32 = "IOServiceGetMatchingServices";
+    @target(os: "macos")
+    priv fn io_next(iterator: u32) -> u32 = "IOIteratorNext";
+    @target(os: "macos")
+    priv fn io_release(object: u32) -> i32 = "IOObjectRelease";
+    @target(os: "macos")
+    priv fn io_parent(entry: u32, plane: std.ffi.CStr, mut parent: u32) -> i32 = "IORegistryEntryGetParentEntry";
+    @target(os: "macos")
+    priv fn io_property(entry: u32, key: u64, allocator: u64, options: u32) -> u64 = "IORegistryEntryCreateCFProperty";
+    @target(os: "macos")
+    priv fn cf_string(allocator: u64, text: std.ffi.CStr, encoding: u32) -> u64 = "CFStringCreateWithCString";
+    @target(os: "macos")
+    priv fn cf_string_get(string: u64, @ptr mut into: [u8], size: i64, encoding: u32) -> u8 = "CFStringGetCString";
+    @target(os: "macos")
+    priv fn cf_number_get(number: u64, kind: i64, mut value: i32) -> u8 = "CFNumberGetValue";
+    @target(os: "macos")
+    priv fn cf_type_of(value: u64) -> u64 = "CFGetTypeID";
+    @target(os: "macos")
+    priv fn cf_string_type() -> u64 = "CFStringGetTypeID";
+    @target(os: "macos")
+    priv fn cf_number_type() -> u64 = "CFNumberGetTypeID";
+    @target(os: "macos")
+    priv fn cf_release(value: u64) = "CFRelease";
     @target(os: "windows")
     priv fn create_file(@ptr path: [u16], access: u32, share: u32, security: u64, creation: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
     @target(os: "windows")
@@ -154,6 +181,10 @@ pub fn open(path: str, settings: Settings) -> Port needs { System, std.sys.Poll 
 pub fn Port.settings(port: Port) -> Settings { port.settings }
 
 /// Changes the settings of the open port. After an error the port may have some of the new settings: set it again.
+///
+/// On macOS (NOT TRIED ON ADAPTERS) the settings before are set again after an error, as well as that goes: an error
+/// of it is not told, and what was waiting may have gone out at other settings meanwhile (at 9600 baud where the new
+/// speed is one for `IOSSIOSPEED`). With output still waiting, `close` waits for it at the new speed.
 pub fn Port.change(mut port: Port, settings: Settings) needs { System } fails { Error } {
     match std.os.target() {
         .Windows => windows_change(mut port, settings)?,

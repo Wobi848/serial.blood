@@ -222,3 +222,62 @@ test "macOS: the other end closing gives Disconnected, and a port closed here ca
         assert (try { port.write(std.bytes.of_str("gone"), SECOND)? }) == .Err(Error.Disconnected)
     }
 }
+
+test "macOS: after a change to a slower speed what is left takes longer" {
+    let fast = Settings { baud: 38400 }
+    let slow = Settings { baud: 9600 }
+    let left = fast.duration_ns(100)
+    assert macos_line_free_at_speed(1000 + left, 1000, 0, fast, slow) == 1000 + slow.duration_ns(100)
+    // The terminal's queue holds more than the time said.
+    assert macos_line_free_at_speed(1000 + left, 1000, 200, fast, slow) == 1000 + slow.duration_ns(200)
+    // A faster speed, and a time that is over with nothing waiting, change nothing.
+    assert macos_line_free_at_speed(1000 + left, 1000, 0, slow, fast) == 1000 + left
+    assert macos_line_free_at_speed(500, 1000, 0, fast, slow) == 1000
+}
+
+@target(os: "macos")
+test "macOS: a change that is refused for its speed leaves the settings before on the port" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = macos_make_pty()?
+        let port = open(pty.path, Settings { baud: 38400 })?
+        defer port.close()
+        assert (try { port.change(Settings { baud: 250000 })? }) == .Err(Error.Refused { setting: .Speed })
+        assert u32_at(macos_termios_at(pty)?, MACOS_AT_OSPEED) == 38400
+        assert port.settings().baud == 38400
+        macos_hang_up(pty)
+    }
+}
+
+@target(os: "macos")
+test "macOS: write then close takes about the time on the line" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = macos_make_pty()?
+        let port = open(pty.path, Settings { baud: 9600 })?
+        // 480 octets are 500 ms at 9600 baud; `close` adds the time of 128 more.
+        let octets: [u8; 480] = [0x55; 480]
+        let before = std.perf.now_ns()
+        let written = try { port.write(octets, SECOND)? }
+        let received = try { macos_receive_from(pty, 480, QUIET_NS)?.len() }
+        port.close()
+        let took = std.perf.now_ns() - before
+        assert written == .Ok(()) && received == .Ok(480)
+        assert took >= 500_000_000 && took < 3 * SECOND
+        macos_hang_up(pty)
+    }
+}
+
+@target(os: "macos")
+test "macOS: discard_output then close ends quickly when the other end does not read" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = macos_make_pty()?
+        let port = open(pty.path, Settings { baud: 9600 })?
+        let octets: [u8; 480] = [0x55; 480]
+        let written = try { port.write(octets, SECOND)? }
+        let discarded = try { port.discard_output()? }
+        let before = std.perf.now_ns()
+        port.close()
+        assert std.perf.now_ns() - before < SECOND
+        assert written == .Ok(()) && discarded == .Ok(())
+        macos_hang_up(pty)
+    }
+}

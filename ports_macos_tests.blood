@@ -1,0 +1,163 @@
+namespace serial
+
+// A stand-in for the registry of macOS. The data are made up: none of this shows what IOKit says.
+
+/// An entry: its object is its place in the list plus 1; `parent` is such an object, or 0.
+priv struct FakeEntry {
+    priv parent: u32 = 0
+    priv texts: Vec<(str, str)>
+    priv numbers: Vec<(str, i32)>
+}
+
+priv struct FakeRegistry {
+    priv entries: Vec<FakeEntry>
+    priv services: Vec<u32>
+    priv error: i32 = 0
+    /// Objects and values handed out and not released.
+    priv objects: std.sync.Atomic<u32>
+    priv values: std.sync.Atomic<u32>
+    priv taken: std.sync.Atomic<u32>
+}
+
+priv fn fake_registry(move entries: Vec<FakeEntry>, move services: Vec<u32>) -> FakeRegistry {
+    FakeRegistry {
+        entries,
+        services,
+        objects: std.sync.Atomic.new(0),
+        values: std.sync.Atomic.new(0),
+        taken: std.sync.Atomic.new(0),
+    }
+}
+
+/// The value of the property `key` of `entry`: the object times 100, plus the place of the key among the texts, or
+/// among the numbers plus 50.
+priv fn fake_value(entry: FakeEntry, object: u32, key: str) -> u64 {
+    for i in 0..entry.texts.len() {
+        if entry.texts[i].0 == key { return object.to_u64() * 100 + i }
+    }
+    for i in 0..entry.numbers.len() {
+        if entry.numbers[i].0 == key { return object.to_u64() * 100 + 50 + i }
+    }
+    0
+}
+
+priv layer FakeIo(state: view FakeRegistry): MacRegistry {
+    fn serial_services() -> u32 fails { std.os.Errno } {
+        if state.error != 0 { fail std.os.Errno { code: state.error } }
+        count_up(state.objects, 1)
+        1000
+    }
+    fn next(iterator: u32) -> u32 {
+        let at = peek(state.taken).to_u64()
+        count_up(state.taken, 1)
+        if at >= state.services.len() { return 0 }
+        count_up(state.objects, 1)
+        state.services[at]
+    }
+    fn parent(entry: u32) -> u32 {
+        let parent = state.entries[entry.to_u64() - 1].parent
+        if parent != 0 { count_up(state.objects, 1) }
+        parent
+    }
+    fn release(object: u32) { count_down(state.objects) }
+    fn property(entry: u32, key: str) -> u64 {
+        let value = fake_value(state.entries[entry.to_u64() - 1], entry, key)
+        if value != 0 { count_up(state.values, 1) }
+        value
+    }
+    fn text(value: u64, mut into: [u8; 512]) -> bool {
+        let entry = state.entries[value / 100 - 1].clone()
+        if value % 100 >= 50 { return false }
+        let text = entry.texts[value % 100].1.clone()
+        if text.len() >= 512 { return false }
+        for i in 0..text.len() { into[i] = text.byte(i) }
+        true
+    }
+    fn number(value: u64, mut into: i32) -> bool {
+        let entry = state.entries[value / 100 - 1].clone()
+        if value % 100 < 50 { return false }
+        into = entry.numbers[value % 100 - 50].1
+        true
+    }
+    fn release_value(value: u64) { count_down(state.values) }
+}
+
+priv fn entry(parent: u32) -> FakeEntry { FakeEntry { parent, texts: [], numbers: [] } }
+
+priv fn serial_entry(parent: u32, path: str) -> FakeEntry {
+    FakeEntry { parent, texts: [("IOCalloutDevice", path.clone())], numbers: [] }
+}
+
+priv fn usb_entry(parent: u32, vendor: i32, product: i32, move texts: Vec<(str, str)>) -> FakeEntry {
+    FakeEntry { parent, texts, numbers: [("idVendor", vendor), ("idProduct", product)] }
+}
+
+/// The ports of the stand-in, and that everything it handed out was released.
+priv fn fake_ports(registry: FakeRegistry) -> Vec<PortInfo> fails { Error } {
+    provide { FakeIo(registry) } {
+        let ports = macos_list_with()?
+        assert registry.objects.load(.SeqCst) == 0
+        assert registry.values.load(.SeqCst) == 0
+        ports
+    }
+}
+
+priv fn plain(path: str) -> PortInfo {
+    PortInfo { path: path.clone(), usb: false, manufacturer: .None, product: .None, serial_number: .None,
+        by_id: .None }
+}
+
+test "macOS list: a USB adapter gets numbers and names, a built-in port stays, the order is that of Linux" {
+    let registry = fake_registry([
+        serial_entry(0, "/dev/cu.Bluetooth-Incoming-Port"),
+        serial_entry(3, "/dev/cu.usbserial-10"),
+        entry(4),
+        // The interface knows the numbers, the device above it the names; then a hub.
+        usb_entry(5, 0x1A86, 0x55D3, []),
+        usb_entry(6, 0x1A86, 0x55D3, [("USB Vendor Name", "WCH\n"), ("USB Product Name", "Adapter"),
+            ("USB Serial Number", "A1")]),
+        usb_entry(0, 0x05E3, 0x0610, [("USB Product Name", "Hub")]),
+        serial_entry(3, "/dev/cu.usbserial-2"),
+    ], [1, 2, 7])
+    let ports = fake_ports(registry)?
+    let adapter = PortInfo { path: "/dev/cu.usbserial-2", usb: true, manufacturer: .Some("WCH"),
+        product: .Some("Adapter"), serial_number: .Some("A1"), by_id: .None, vendor_id: .Some(0x1A86),
+        product_id: .Some(0x55D3) }
+    let second = adapter.clone()
+    second.path = "/dev/cu.usbserial-10"
+    let expected: Vec<PortInfo> = [adapter, second, plain("/dev/cu.Bluetooth-Incoming-Port")]
+    assert ports.view_of() == expected.view_of()
+}
+
+test "macOS list: an adapter without names does not take those of its hub" {
+    let registry = fake_registry([
+        serial_entry(2, "/dev/cu.usbmodem1"),
+        usb_entry(3, 0x0403, 0x6001, []),
+        usb_entry(0, 0x05E3, 0x0610, [("USB Product Name", "Hub"), ("USB Serial Number", "H")]),
+    ], [1])
+    let ports = fake_ports(registry)?
+    assert ports[0].usb && ports[0].product == .None && ports[0].serial_number == .None
+    assert ports[0].vendor_id == .Some(0x0403)
+}
+
+test "macOS list: what is not as expected is left out, and nothing is kept" {
+    let registry = fake_registry([
+        // No callout device; one that is a number; an idVendor that does not fit.
+        entry(0),
+        FakeEntry { texts: [], numbers: [("IOCalloutDevice", 1)] },
+        serial_entry(4, "/dev/cu.x"),
+        usb_entry(0, 0x10000, 1, []),
+    ], [1, 2, 3])
+    let ports = fake_ports(registry)?
+    let expected: Vec<PortInfo> = [plain("/dev/cu.x")]
+    assert ports.view_of() == expected.view_of()
+}
+
+test "macOS list: a registry whose entries go round ends, and an error of IOKit is told" {
+    let round = fake_registry([serial_entry(1, "/dev/cu.round")], [1])
+    let expected: Vec<PortInfo> = [plain("/dev/cu.round")]
+    assert fake_ports(round)?.view_of() == expected.view_of()
+    let broken = fake_registry([], [])
+    broken.error = 5
+    assert (try { fake_ports(broken)? }) == .Err(Error.System { code: 5 })
+}

@@ -48,6 +48,10 @@ MS/TP in `bacnet.blood` and later `modbus.blood`; it knows nothing of either.
 
 - Windows: `write` and `close` keep their limits on a line that flow control has stopped. Run on Windows, see below.
 
+## Version 0.4.0 (macOS, experimental)
+
+- macOS 15 and newer on Apple silicon: the port as on Linux and Windows, and `list_ports`. NOT TRIED ON ADAPTERS.
+
 ## Decided
 
 - **`struct termios2` with `BOTHER`** instead of the older call: the speed is a number, so 76800 and 250000 work.
@@ -95,6 +99,15 @@ For Windows:
 - **"Access denied" at open is `InUse`:** Windows says it for a port in use and for a missing right alike.
 - **The list is `list_ports`,** from SetupAPI, the DOS device names and `SERIALCOMM`. `list` keeps needing only
   `std.sys.Fs` and is `Unsupported` on Windows.
+
+For macOS (from Apple's sources, not tried on adapters):
+
+- **The port is taken with TIOCEXCL alone:** devices cannot be locked with `flock`.
+- **`close` waits itself,** since the kernel does not for a port opened without blocking: for the terminal's queue and
+  the time on the line, at most 30 s.
+- **A failed `change` sets the settings before again:** a refused speed would leave the port at the stand-in 9600.
+- **The list is IOKit's serial services,** callout devices only, with the numbers and names of the USB device above;
+  opening no port. `list`, which has no `System`, is `Unsupported`.
 
 ## Later
 
@@ -168,6 +181,9 @@ directions:
   about the lines themselves.
 
 ## Not shown yet
+
+On macOS: everything on an adapter. The tests with pseudo-terminals run only on macOS; the list is tested against a
+stand-in, and what IOKit really says for a USB adapter was not seen.
 
 On Windows: a request that the driver does not give up, unplugging, `drain` and `set_break(true)` on a stopped line, the
 input lines with something wired to them, `input_waiting` and `output_waiting` on FTDI, and `usbser` with the overlapped

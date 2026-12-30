@@ -9,6 +9,10 @@ Package {
         "SetupDiGetClassDevsW", "SetupDiEnumDeviceInfo", "SetupDiGetDeviceInstanceIdW",
         "SetupDiGetDeviceRegistryPropertyW", "SetupDiGetDevicePropertyW", "SetupDiOpenDevRegKey",
         "SetupDiDestroyDeviceInfoList", "RegOpenKeyExW", "RegQueryValueExW", "RegEnumValueW", "RegCloseKey",
-        "QueryDosDeviceW"],
+        "QueryDosDeviceW",
+        "IOServiceMatching", "IOServiceGetMatchingServices", "IOIteratorNext", "IOObjectRelease",
+        "IORegistryEntryGetParentEntry", "IORegistryEntryCreateCFProperty", "CFStringCreateWithCString",
+        "CFStringGetCString", "CFNumberGetValue", "CFGetTypeID", "CFStringGetTypeID", "CFNumberGetTypeID", "CFRelease"],
+        macos: Link { frameworks: ["IOKit", "CoreFoundation"] },
         windows: Link { libs: ["setupapi", "advapi32"] } }
 }

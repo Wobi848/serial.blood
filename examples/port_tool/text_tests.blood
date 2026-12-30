@@ -62,7 +62,7 @@ test "a port is listed with its vendor and product number beside the name" {
 }
 
 test "every error has its sentence, and Denied names the group dialout" {
-    assert sentence_for(.Denied, "/dev/x", false).contains("dialout")
+    assert sentence_for(.Denied, "/dev/x", .Linux).contains("dialout")
     let errors: Vec<serial.Error> = [
         .NotFound, .Denied, .InUse, .NotSerial, .Unsupported, .Refused { setting: .Parity }, .Disconnected,
         .WriteTimeout { written: 7 }, .System { code: 71 },
@@ -81,11 +81,11 @@ test "every error has its sentence, and Denied names the group dialout" {
 }
 
 test "the sentences of Windows name no Linux group and say how a port is named there" {
-    assert sentence_for(.Denied, "COM3", true) == "Windows denied access to COM3."
-    assert sentence_for(.InUse, "COM3", true).contains("the same for both")
-    assert sentence_for(.InUse, "/dev/x", false) == "Another program has /dev/x open."
-    assert sentence_for(.NotSerial, "3", true).ends_with("like COM3.")
-    assert sentence_for(.NotSerial, "/dev/null", false) == "/dev/null is not a serial port."
+    assert sentence_for(.Denied, "COM3", .Windows) == "Windows denied access to COM3."
+    assert sentence_for(.InUse, "COM3", .Windows).contains("the same for both")
+    assert sentence_for(.InUse, "/dev/x", .Linux) == "Another program has /dev/x open."
+    assert sentence_for(.NotSerial, "3", .Windows).ends_with("like COM3.")
+    assert sentence_for(.NotSerial, "/dev/null", .Linux) == "/dev/null is not a serial port."
 }
 
 test "a bad octet stands at its place with a mark before it" {
@@ -96,4 +96,9 @@ test "a bad octet stands at its place with a mark before it" {
     ]
     assert hex_lines(.None, [1, 2], bad.view_of()) == ["         first  !00 01 !41 02 !FF"]
     assert hex_lines(.None, [], bad.view_of()[0..1]) == ["         first  !00"]
+}
+
+test "the sentences of macOS name no Linux group and say how a port is named there" {
+    assert sentence_for(.Denied, "/dev/cu.x", .MacOs) == "You may not open /dev/cu.x."
+    assert sentence_for(.NotSerial, "/dev/null", .MacOs).contains("like /dev/cu.")
 }

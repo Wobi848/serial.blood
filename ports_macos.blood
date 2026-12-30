@@ -1,4 +1,206 @@
-/// The list of ports on macOS, which this library does not make yet.
+/// The list of ports on macOS: the serial services of IOKit (`IOSerialBSDClient`), each with its callout device, and
+/// the USB device above it. No port is opened. Tested against a stand-in for the registry, NOT TRIED ON ADAPTERS and
+/// with no USB device behind it.
+///
+/// The keys after IOSerialFamily's IOSerialKeys.h and IOUSBFamily's USBSpec.h, the calls after IOKitUser's
+/// IOKitLib.h and CF's CFString.h, CFNumber.h and CFBase.h.
 namespace serial
 
-priv fn macos_list() -> Vec<PortInfo> fails { Error } { fail Error.Unsupported }
+priv const MACOS_SERIAL_CLASS: std.ffi.CStr = c"IOSerialBSDClient"
+priv const MACOS_SERVICE_PLANE: std.ffi.CStr = c"IOService"
+priv const MACOS_CALLOUT_KEY: str = "IOCalloutDevice"
+priv const MACOS_VENDOR_ID_KEY: str = "idVendor"
+priv const MACOS_PRODUCT_ID_KEY: str = "idProduct"
+priv const MACOS_VENDOR_KEY: str = "USB Vendor Name"
+priv const MACOS_PRODUCT_KEY: str = "USB Product Name"
+priv const MACOS_SERIAL_KEY: str = "USB Serial Number"
+/// `kCFStringEncodingUTF8` and `kCFNumberSInt32Type`.
+priv const MACOS_UTF8: u32 = 0x0800_0100
+priv const MACOS_SINT32: i64 = 3
+/// The entries looked at from a serial service upwards, itself among them.
+priv const MACOS_DEPTH: u64 = 16
+
+/// The calls for the list, a service of their own so that the tests can stand in for them. An object is one of
+/// IOKit, a value one of CoreFoundation; 0 is none. Whatever is given is released by the caller.
+priv service MacRegistry {
+    /// An iterator over the serial services. The `code` of the error is a `kern_return_t`.
+    fn serial_services() -> u32 fails { std.os.Errno };
+    fn next(iterator: u32) -> u32;
+    fn parent(entry: u32) -> u32;
+    fn release(object: u32);
+    fn property(entry: u32, key: str) -> u64;
+    /// Writes the string `value` with a 0 after it; `false` for no string or one that does not fit.
+    fn text(value: u64, mut into: [u8; 512]) -> bool;
+    /// Writes the number `value`; `false` for no number or one that does not fit.
+    fn number(value: u64, mut into: i32) -> bool;
+    fn release_value(value: u64);
+}
+
+priv layer MacRegistry.Kit: MacRegistry needs { System } {
+    fn serial_services() -> u32 fails { std.os.Errno } {
+        let matching = System.io_matching(MACOS_SERIAL_CLASS)
+        if matching == 0 { fail std.os.Errno { code: 0 } }
+        let iterator: u32 = 0
+        // The call takes `matching` over, also when it fails. 0 is `kIOMainPortDefault`.
+        let code = System.io_services(0, matching, mut iterator)
+        if code != 0 { fail std.os.Errno { code } }
+        iterator
+    }
+    fn next(iterator: u32) -> u32 { System.io_next(iterator) }
+    fn parent(entry: u32) -> u32 {
+        let parent: u32 = 0
+        if System.io_parent(entry, MACOS_SERVICE_PLANE, mut parent) != 0 { return 0 }
+        parent
+    }
+    fn release(object: u32) { let _ = System.io_release(object) }
+    fn property(entry: u32, key: str) -> u64 {
+        provide { std.mem.Arena } {
+            try {
+                let name = System.cf_string(0, std.ffi.CStr.from_str(key)?, MACOS_UTF8)
+                if name == 0 {
+                    0
+                } else {
+                    let value = System.io_property(entry, name, 0, 0)
+                    System.cf_release(name)
+                    value
+                }
+            } catch { std.Malformed { .. } => 0 }
+        }
+    }
+    fn text(value: u64, mut into: [u8; 512]) -> bool {
+        System.cf_type_of(value) == System.cf_string_type()
+            && System.cf_string_get(value, mut into, 512, MACOS_UTF8) != 0
+    }
+    fn number(value: u64, mut into: i32) -> bool {
+        System.cf_type_of(value) == System.cf_number_type() && System.cf_number_get(value, MACOS_SINT32, mut into) != 0
+    }
+    fn release_value(value: u64) { System.cf_release(value) }
+}
+
+/// The text of a property; empty if the entry has none, or one that is no text in UTF-8.
+priv fn macos_text(entry: u32, key: str) -> str needs { MacRegistry } {
+    let value = MacRegistry.property(entry, key)
+    if value == 0 { return "" }
+    defer MacRegistry.release_value(value)
+    let octets: [u8; 512] = [0; 512]
+    if !MacRegistry.text(value, mut octets) { return "" }
+    let end: u64 = 0
+    while end < 512 && octets[end] != 0 { end += 1 }
+    std.text.from_utf8_slice(octets[0..end]) ?? ""
+}
+
+priv fn macos_usb_number(entry: u32, key: str) -> Option<u16> needs { MacRegistry } {
+    let value = MacRegistry.property(entry, key)
+    if value == 0 { return .None }
+    defer MacRegistry.release_value(value)
+    let number: i32 = 0
+    if !MacRegistry.number(value, mut number) || number < 0 || number > 0xFFFF { return .None }
+    .Some(number.to_u64().to_u16())
+}
+
+/// What one entry of the registry says about a USB device.
+@derive(Eq, Show)
+priv struct MacUsb {
+    priv vendor_id: u16
+    priv product_id: Option<u16>
+    priv manufacturer: Option<str>
+    priv product: Option<str>
+    priv serial_number: Option<str>
+}
+
+priv fn macos_usb_of(entry: u32) -> Option<MacUsb> needs { MacRegistry } {
+    let vendor_id = macos_usb_number(entry, MACOS_VENDOR_ID_KEY)?
+    .Some(MacUsb {
+        vendor_id,
+        product_id: macos_usb_number(entry, MACOS_PRODUCT_ID_KEY),
+        manufacturer: clean_name(macos_text(entry, MACOS_VENDOR_KEY)),
+        product: clean_name(macos_text(entry, MACOS_PRODUCT_KEY)),
+        serial_number: clean_name(macos_text(entry, MACOS_SERIAL_KEY)),
+    })
+}
+
+/// Adds to `found`, what is known from below, what the entry above it says. `false` when that is another device (a
+/// hub, say): its names are not the adapter's.
+priv fn macos_merge(mut found: MacUsb, above: MacUsb) -> bool {
+    if above.vendor_id != found.vendor_id || above.product_id != found.product_id { return false }
+    if found.manufacturer.is_none() { found.manufacturer = above.manufacturer.clone() }
+    if found.product.is_none() { found.product = above.product.clone() }
+    if found.serial_number.is_none() { found.serial_number = above.serial_number.clone() }
+    true
+}
+
+/// The USB device of the serial service `service`: the first entry at or above it with an `idVendor` (the interface
+/// or the device), and the names that the entries of the same device above it have besides.
+priv fn macos_adapter(service: u32) -> Option<MacUsb> needs { MacRegistry } {
+    let found: Option<MacUsb> = .None
+    let entry = service
+    loop (level: u64 = 0) {
+        let same = match (found.clone(), macos_usb_of(entry)) {
+            (.None, here) => {
+                found = here.clone()
+                true
+            },
+            (.Some(below), .Some(above)) => {
+                let merged = below.clone()
+                let same = macos_merge(mut merged, above)
+                found = .Some(merged.clone())
+                same
+            },
+            (.Some(_), .None) => false,
+        }
+        let above = if same && level + 1 < MACOS_DEPTH { MacRegistry.parent(entry) } else { 0 }
+        // The service is the caller's; every parent was given by a call of its own.
+        if level > 0 { MacRegistry.release(entry) }
+        if above == 0 { break }
+        entry = above
+        continue(level + 1)
+    }
+    found
+}
+
+/// The port of a serial service, if it names a callout device.
+priv fn macos_port(service: u32) -> Option<PortInfo> needs { MacRegistry } {
+    let path = macos_text(service, MACOS_CALLOUT_KEY)
+    if path.is_empty() { return .None }
+    let port = PortInfo {
+        path,
+        usb: false,
+        manufacturer: .None,
+        product: .None,
+        serial_number: .None,
+        by_id: .None,
+    }
+    if macos_adapter(service) is .Some(usb) {
+        port.usb = true
+        port.manufacturer = usb.manufacturer.clone()
+        port.product = usb.product.clone()
+        port.serial_number = usb.serial_number.clone()
+        port.vendor_id = .Some(usb.vendor_id)
+        port.product_id = usb.product_id
+    }
+    .Some(port)
+}
+
+priv fn macos_list_with() -> Vec<PortInfo> needs { MacRegistry } fails { Error } {
+    let iterator = try { MacRegistry.serial_services()? } catch {
+        std.os.Errno { code } => fail Error.System { code }
+    }
+    defer MacRegistry.release(iterator)
+    let ports: Vec<PortInfo> = []
+    loop {
+        let service = MacRegistry.next(iterator)
+        if service == 0 { break }
+        if macos_port(service) is .Some(port) { ports.push(port.clone()) }
+        MacRegistry.release(service)
+    }
+    ports.sort_by { a, b => compare_ports(a, b) }
+    ports
+}
+
+priv fn macos_list_ports() -> Vec<PortInfo> needs { System } fails { Error } {
+    provide { MacRegistry.Kit } { macos_list_with()? }
+}
+
+priv fn macos_list() -> Vec<PortInfo> fails { Error } {
+    fail .Unsupported
+}

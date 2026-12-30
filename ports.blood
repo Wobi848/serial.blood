@@ -33,7 +33,7 @@ pub struct PortInfo {
 /// Whatever else cannot be read leaves the names of that port `None`.
 ///
 /// On Windows it is `Unsupported`: `list_ports` lists the ports there, and on Linux too.
-/// On macOS it is `Unsupported` for now.
+/// On macOS it is `Unsupported` too: use `list_ports`.
 pub fn list() -> Vec<PortInfo> needs { std.sys.Fs } fails { Error } {
     match std.os.target() {
         .Windows => windows_list()?,
@@ -42,7 +42,7 @@ pub fn list() -> Vec<PortInfo> needs { std.sys.Fs } fails { Error } {
     }
 }
 
-/// On macOS `Unsupported` for now. On Linux exactly what `list` gives, and fails as it does. On Windows the COM ports, in the same order, without
+/// On Linux exactly what `list` gives, and fails as it does. On Windows the COM ports, in the same order, without
 /// opening one. On Windows 11 it named a CH343 and a CH340 (WCH's drivers) with their numbers and the serial number of
 /// the CH343, and left out two entries of adapters that were not plugged in.
 ///
@@ -56,10 +56,16 @@ pub fn list() -> Vec<PortInfo> needs { std.sys.Fs } fails { Error } {
 /// It is `None` for one interface of several (`&MI_`) and for FTDI's own driver (`FTDIBUS`), which was not tried.
 ///
 /// It fails with `Error.Denied` or `Error.System` if Windows does not give one of the three lists.
+///
+/// On macOS (NOT TRIED ON ADAPTERS) they are the callout devices (`/dev/cu.*`) that IOKit names for its serial
+/// services (`IOSerialBSDClient`), in the same order, without opening one; built-in entries such as
+/// `/dev/cu.Bluetooth-Incoming-Port` are ports too. A port is `usb` if it or something above it in the registry has
+/// an `idVendor`; the numbers and names are those of that USB device (or of its interface). `by_id` is always `None`.
+/// It fails with `Error.System` if IOKit does not give the list (`code` is its `kern_return_t`, 0 where there is none).
 pub fn list_ports() -> Vec<PortInfo> needs { System, std.sys.Fs } fails { Error } {
     match std.os.target() {
         .Windows => windows_list_ports()?,
-        .MacOs => macos_list()?,
+        .MacOs => macos_list_ports()?,
         _ => linux_list()?,
     }
 }

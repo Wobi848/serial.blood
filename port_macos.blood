@@ -148,8 +148,41 @@ priv fn macos_apply(fd: i32, settings: Settings) needs { System } fails { Error,
     if refused_macos_setting(settings, taken) is .Some(setting) { fail Error.Refused { setting } }
 }
 
+/// The speed of a refused change can have left the port at the stand-in 9600, so the settings before are set again;
+/// an error of that is not told. What is still to be sent goes out at the new speed, which `close` has to wait for.
 priv fn macos_change(mut port: Port, settings: Settings) needs { System } fails { Error } {
-    try { macos_apply(port.fd, settings)? } catch { std.os.Errno { code } => fail error_in_use(code), error => fail error }
+    try { macos_apply(port.fd, settings)? } catch {
+        std.os.Errno { code } => {
+            macos_restore(port.fd, port.settings)
+            fail error_in_use(code)
+        },
+        error => {
+            macos_restore(port.fd, port.settings)
+            fail error
+        }
+    }
+    let free_at = port.stale.load(.SeqCst)
+    if free_at != 0 {
+        let waiting = macos_waiting(port.fd, MACOS_TIOCOUTQ) ?? 0
+        let now = std.perf.now_ns()
+        port.stale.store(macos_line_free_at_speed(free_at, now, waiting, port.settings, settings), .SeqCst)
+    }
+}
+
+priv fn macos_restore(fd: i32, settings: Settings) needs { System } {
+    macos_apply(fd, settings) ?? ()
+}
+
+/// Where the line is free after a change from `old` to `new`: what was left of the time, or the `waiting` octets of
+/// the terminal's queue if they are more, at the new speed. It is never made earlier.
+priv fn macos_line_free_at_speed(free_at: u64, now: u64, waiting: u64, old: Settings, new: Settings) -> u64
+    requires old.baud > 0 && new.baud > 0
+{
+    let left = if free_at > now { free_at - now } else { 0 }
+    let octet = old.duration_ns(1)
+    // Rounded up: a part of an octet is one.
+    let octets = std.num.max(left / octet + std.num.min(left % octet, 1), waiting)
+    std.num.max(free_at, std.u64.saturating_add(now, new.duration_ns(octets)))
 }
 
 /// `read` up to `deadline`, a point on the monotonic clock: 0 when nothing came before it.

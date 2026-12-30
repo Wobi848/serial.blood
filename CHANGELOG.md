@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+macOS 15 and newer on Apple silicon, **experimental: NOT TRIED ON ADAPTERS.** Pre-alpha. No public name changed.
+
+- Open, set, read, write, drain, discard, close, control lines, waiting octets and break, on callout devices
+  (`/dev/cu.*`). Speeds that termios does not name are set with `IOSSIOSPEED`.
+- `list_ports` gives the callout devices with USB vendor and product number, names and serial number, from IOKit; the
+  package links the frameworks IOKit and CoreFoundation there. `list` is `Unsupported`.
+- Mark and space parity are `Refused`, the RS-485 mode is `Unsupported`. The port is taken with TIOCEXCL alone
+  (devices cannot be locked with `flock`).
+- `close` waits for the output at most 30 s and then throws the rest away; what the driver still holds is only given
+  its time on the line, so after flow control has stopped the line the last octets can be lost.
+- After an error of `change` the settings before are set again, as well as that goes.
+- `port_tool` names macOS ports in its usage and sentences.
+- CI also checks, tests and builds on macOS 15 on Apple silicon, without an adapter.
+
 ## 0.3.1
 
 Windows: `write` and `close` keep their limits on a stopped line. Pre-alpha. No public name changed.

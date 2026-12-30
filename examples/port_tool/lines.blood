@@ -57,6 +57,8 @@ priv fn show_lines(path: str) needs { serial.System, std.sys.Clock, std.sys.Poll
     }
     if std.os.target() is .Windows {
         say("RS-485 mode: not offered on Windows.")?
+    } else if std.os.target() is .MacOs {
+        say("RS-485 mode: not offered on macOS.")?
     } else {
         say(rs485_text(try port.rs485())?)?
     }
