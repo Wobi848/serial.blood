@@ -11,14 +11,14 @@ RS-485 mode, control lines on wires, unplugging on Windows. What is new: [CHANGE
 ## Add it to a package
 
 It declares system calls (`ffi`), which you must allow; `.Fs` is for the list of ports:
-`blood pkg add github:Wobi848/serial.blood@v0.3.0 --name serial --caps Fs --allow-ffi`, or by hand:
+`blood pkg add github:Wobi848/serial.blood@v0.3.1 --name serial --caps Fs --allow-ffi`, or by hand:
 
 ```text
 Package {
     name: "app"
     entry: "app.main"
     caps: [.Fs, .Stdio]
-    deps: [Dep { name: "serial", source: .Git { url: "https://github.com/Wobi848/serial.blood.git", tag: "v0.3.0" }, caps: [.Fs], allow_ffi: true }]
+    deps: [Dep { name: "serial", source: .Git { url: "https://github.com/Wobi848/serial.blood.git", tag: "v0.3.1" }, caps: [.Fs], allow_ffi: true }]
 }
 ```
 

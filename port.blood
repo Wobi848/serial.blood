@@ -280,7 +280,7 @@ pub fn Port.discard_output(mut port: Port) needs { System } fails { Error } {
 /// too: that is the time of 128 octets at 9600 baud, given by design.
 /// After a `discard_output` that worked, what the driver counts at that moment is not waited for, and nothing is
 /// flushed while it goes on counting it. A risk remains: should a driver drop that stale count only while new octets
-/// are queued, `close` could take that many of the new octets as not there. This was not seen with WCH's drivers.
+/// are queued, `close` could take that many of the new octets as not there. Whether WCH's drivers do so was not tried.
 /// A port whose driver did not give a request up (see `read`) is only closed, with no flush and no waiting of this
 /// library. It is not known whether `CloseHandle` then returns, whether the port becomes free, or whether the program
 /// can end while the request is still there.
