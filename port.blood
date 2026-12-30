@@ -60,6 +60,8 @@ pub linear struct Port {
     /// For the `HANDLE` of Windows; 0 on Linux.
     priv handle: u64
     priv settings: Settings
+    /// Kept for `change` on Windows, whose `DCB` says what DTR and RTS do; not used on Linux.
+    priv released: Released
     /// What `SetCommTimeouts` was last given on Windows; zeros on Linux.
     priv timeouts: [u32; 5]
     /// The queues that Linux waits on, at `READABLE` and `WRITABLE`. Windows has none.

@@ -87,6 +87,24 @@ priv fn dcb_of(settings: Settings) -> [u8; 28] {
     octets
 }
 
+/// The lines that the program has released with `set_dtr` and `set_rts`.
+@derive(Copy)
+priv struct Released {
+    priv dtr: bool
+    priv rts: bool
+}
+
+/// `dcb_of`, but with `DTR_CONTROL_DISABLE` and `RTS_CONTROL_DISABLE` (both 0) for a released line, so that setting
+/// the port does not raise it. With `RtsCts` the RTS bits stay `HANDSHAKE`.
+priv fn dcb_releasing(settings: Settings, released: Released) -> [u8; 28] {
+    let octets = dcb_of(settings)
+    let flags = dcb_flags(settings)
+    let dtr = if released.dtr { DCB_DTR_ENABLE } else { 0 }
+    let rts = if released.rts && flags & DCB_RTS_BITS == DCB_RTS_ENABLE { DCB_RTS_ENABLE } else { 0 }
+    put_u32(mut octets, DCB_AT_FLAGS, flags - dtr - rts)
+    octets
+}
+
 /// The first setting that Windows, which now reports `octets`, took differently. The speed may be off by as much as
 /// on Linux. The parity check, the limits of the flow control and DTR are not compared.
 priv fn refused_dcb_setting(wanted: Settings, octets: [u8]) -> Option<Setting> requires octets.len == DCB_LEN {

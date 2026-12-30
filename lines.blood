@@ -25,7 +25,9 @@ priv enum Line {
 /// Asserts (`on`) or releases RTS, and leaves DTR as it is. An adapter without this pin may accept the call and do
 /// nothing. When a port is opened, see `set_dtr` for what happens to this line; in the RS-485 mode, see `set_rs485`.
 ///
-/// On Windows this is `Unsupported` while the flow control is `RtsCts`.
+/// On Windows this is `Unsupported` while the flow control is `RtsCts`. After `change` from `RtsCts` to another flow
+/// control, RTS is asked to be as this function last set it, and asserted if it never did. On Linux this library does
+/// not touch RTS then: what it is is up to the driver.
 pub fn Port.set_rts(mut port: Port, on: bool) needs { System } fails { Error } {
     if std.os.target() is .Windows {
         windows_set_line(mut port, .Rts, on)?
@@ -42,9 +44,9 @@ pub fn Port.set_rts(mut port: Port, on: bool) needs { System } fails { Error } {
 /// turns HUPCL off when it sets a port, so `close` does not lower the two lines on purpose: they stay as set, unless
 /// the driver or adapter does otherwise.
 ///
-/// On Windows the port is opened with DTR and RTS asserted (RTS not with `RtsCts`, where it follows the flow control),
-/// and `change` asks for that again, so a released line is expected to come back. What `close` does to the lines is
-/// not known. Setting and reading lines were not tried on adapters there.
+/// On Windows the port is opened with DTR and RTS asserted (RTS not with `RtsCts`, where it follows the flow control).
+/// `change` asks again for what was set here and with `set_rts`, so that a released line is not raised, not even for a
+/// moment. What `close` does to the lines is not known. Setting and reading lines were not tried on adapters there.
 pub fn Port.set_dtr(mut port: Port, on: bool) needs { System } fails { Error } {
     if std.os.target() is .Windows {
         windows_set_line(mut port, .Dtr, on)?

@@ -68,6 +68,10 @@ priv fn set_line_with(mut port: Port, line: Line, on: bool) needs { WinLines } f
     try { WinLines.escape(port.handle, line_function(line, on))? } catch {
         std.os.Errno { code } => fail control_error(code.to_u32())
     }
+    match line {
+        .Rts => { port.released.rts = !on }
+        .Dtr => { port.released.dtr = !on }
+    }
 }
 
 priv fn input_lines_with(port: Port) -> InputLines needs { WinLines } fails { Error } {

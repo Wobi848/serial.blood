@@ -29,6 +29,8 @@ priv struct FakeWindows {
     /// The speed that is reported instead of the one that was set, if not 0.
     priv other_speed: u32 = 0
     priv taken: std.sync.Atomic<u32>
+    /// The flags of the last `DCB` handed to `set_state`; they are reported back.
+    priv flags: std.sync.Atomic<u32>
 }
 
 priv fn fake() -> FakeWindows {
@@ -37,6 +39,7 @@ priv fn fake() -> FakeWindows {
         read_ms: std.sync.Atomic.new(0), write_ms: std.sync.Atomic.new(0), purged: std.sync.Atomic.new(0),
         flushed: std.sync.Atomic.new(0), queued: std.sync.Atomic.new(0),
         taken: std.sync.Atomic.new(0), silent_reads: std.sync.Atomic.new(0),
+        flags: std.sync.Atomic.new(0),
     }
 }
 
@@ -63,6 +66,7 @@ priv fn still_silent(left: std.sync.Atomic<u32>) -> bool {
 
 priv fn report_dcb(state: FakeWindows, mut dcb: [u8; 28]) {
     put_u32(mut dcb, DCB_AT_BAUD, state.taken.load(.SeqCst))
+    put_u32(mut dcb, DCB_AT_FLAGS, state.flags.load(.SeqCst))
     dcb[DCB_AT_BYTE_SIZE] = 8
     dcb[DCB_AT_XON_CHAR] = START
     dcb[DCB_AT_XOFF_CHAR] = STOP
@@ -80,6 +84,7 @@ priv layer Stand(state: view FakeWindows): WinCalls {
         answer(state.error_state)?
         let speed = if state.other_speed == 0 { u32_at(dcb, DCB_AT_BAUD) } else { state.other_speed }
         keep(state.taken, speed)
+        keep(state.flags, u32_at(dcb, DCB_AT_FLAGS))
     }
     fn set_timeouts(handle: u64, timeouts: [u32; 5]) fails { std.os.Errno } {
         answer(state.error_in_use)?
@@ -116,7 +121,8 @@ priv layer Stand(state: view FakeWindows): WinCalls {
 }
 
 priv fn windows_port() -> Port {
-    Port { fd: -1, handle: 7, settings: LINE_9600, timeouts: comm_timeouts(0, 0), queues: [] }
+    let released = Released { dtr: false, rts: false }
+    Port { fd: -1, handle: 7, settings: LINE_9600, released, timeouts: comm_timeouts(0, 0), queues: [] }
 }
 
 priv fn drop_port(move port: Port) {

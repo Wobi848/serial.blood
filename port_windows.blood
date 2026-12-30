@@ -164,13 +164,13 @@ priv fn windows_setup_error(code: u32) -> Error {
 }
 
 /// Sets the port and reads back what the driver made of it.
-priv fn windows_apply(handle: u64, settings: Settings) needs { WinCalls } fails { Error, std.os.Errno } {
+priv fn windows_apply(handle: u64, settings: Settings, released: Released) needs { WinCalls } fails { Error, std.os.Errno } {
     if settings.baud == 0 { fail Error.Refused { setting: .Speed } }
     if refused_on_windows(settings) is .Some(setting) { fail Error.Refused { setting } }
     let taken: [u8; 28] = [0; 28]
     put_u32(mut taken, 0, 28)
     try {
-        WinCalls.set_state(handle, dcb_of(settings))?
+        WinCalls.set_state(handle, dcb_releasing(settings, released))?
         WinCalls.get_state(handle, mut taken)?
     } catch {
         std.os.Errno { code } => {
@@ -190,16 +190,18 @@ priv fn open_with(path: str, settings: Settings) -> Port needs { WinCalls } fail
     errdefer WinCalls.close(handle)
     // The port keeps the time limits of whoever had it before: they are set anew.
     let timeouts = comm_timeouts(0, 0)
+    // Both lines are asserted at open.
+    let released = Released { dtr: false, rts: false }
     try {
-        windows_apply(handle, settings)?
+        windows_apply(handle, settings, released)?
         WinCalls.set_timeouts(handle, timeouts)?
         WinCalls.purge(handle, PURGE_RXABORT | PURGE_RXCLEAR)?
     } catch { std.os.Errno { code } => fail windows_setup_error(code.to_u32()), error => fail error }
-    Port { fd: -1, handle, settings, timeouts, queues: [] }
+    Port { fd: -1, handle, settings, released, timeouts, queues: [] }
 }
 
 priv fn change_with(mut port: Port, settings: Settings) needs { WinCalls } fails { Error } {
-    try { windows_apply(port.handle, settings)? } catch {
+    try { windows_apply(port.handle, settings, port.released)? } catch {
         std.os.Errno { code } => fail windows_error(code.to_u32()),
         error => fail error
     }

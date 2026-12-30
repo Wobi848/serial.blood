@@ -147,3 +147,68 @@ test "a break starts after the output is flushed, and ends without a wait" {
     assert break_calls(true, 1167) == (0xA, .Err(Error.Disconnected))
     assert break_calls(false, 1) == (0xC, .Err(Error.Unsupported))
 }
+
+// fBinary 0x1, fOutxCtsFlow 0x4, DTR_CONTROL_ENABLE 0x10, RTS_CONTROL_ENABLE 0x1000, RTS_CONTROL_HANDSHAKE 0x2000.
+
+/// The flags of the `DCB` that a change to `settings` hands to Windows.
+priv fn flags_of_change(state: FakeWindows, mut port: Port, settings: Settings) -> u32
+    needs { WinCalls } fails { Error } {
+    change_with(mut port, settings)?
+    port.settings = settings
+    state.flags.load(.SeqCst)
+}
+
+test "open asserts both lines, and a change keeps a released line down until it is asserted again" {
+    let state = fake()
+    let lines = fake_control()
+    provide { Stand(state), Lines(lines) } {
+        let port = open_with("COM3", LINE_9600)?
+        defer drop_port(move port)
+        assert state.flags.load(.SeqCst) == 0x1011
+        set_line_with(mut port, .Dtr, false)?
+        assert flags_of_change(state, mut port, LINE_9600)? == 0x1001
+        set_line_with(mut port, .Rts, false)?
+        assert flags_of_change(state, mut port, LINE_9600)? == 0x0001
+        set_line_with(mut port, .Dtr, true)?
+        assert flags_of_change(state, mut port, LINE_9600)? == 0x0011
+        set_line_with(mut port, .Rts, true)?
+        assert flags_of_change(state, mut port, LINE_9600)? == 0x1011
+    }
+}
+
+test "with RtsCts the RTS bits stay HANDSHAKE, and RTS is afterwards as it was last set" {
+    let state = fake()
+    let lines = fake_control()
+    let wires = Settings { baud: 9600, flow: .RtsCts }
+    provide { Stand(state), Lines(lines) } {
+        let port = windows_port()
+        defer drop_port(move port)
+        set_line_with(mut port, .Rts, false)?
+        set_line_with(mut port, .Dtr, false)?
+        assert flags_of_change(state, mut port, wires)? == 0x2005
+        assert (try { set_line_with(mut port, .Rts, true)? }) == .Err(Error.Unsupported)
+        assert flags_of_change(state, mut port, LINE_9600)? == 0x0001
+    }
+}
+
+test "a line that Windows refused to set, and a refused change, leave what is remembered" {
+    let state = fake()
+    let lines = fake_control()
+    let failing = fake_control()
+    failing.error = 87
+    provide { Stand(state) } {
+        let port = windows_port()
+        defer drop_port(move port)
+        provide { Lines(failing) } {
+            assert (try { set_line_with(mut port, .Dtr, false)? }) == .Err(Error.Unsupported)
+        }
+        assert flags_of_change(state, mut port, LINE_9600)? == 0x1011
+        provide { Lines(lines) } { set_line_with(mut port, .Dtr, false)? }
+        provide { Lines(failing) } {
+            assert (try { set_line_with(mut port, .Dtr, true)? }) == .Err(Error.Unsupported)
+        }
+        let refused = Settings { baud: 9600, line_errors: .Marked }
+        assert (try { change_with(mut port, refused)? }) == .Err(Error.Refused { setting: .LineErrors })
+        assert flags_of_change(state, mut port, LINE_9600)? == 0x1001
+    }
+}
