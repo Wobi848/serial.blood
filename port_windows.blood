@@ -1,33 +1,19 @@
-/// What `Port` asks of Windows. Tested against a stand-in for the calls. Built on Windows by CI and run on Windows 11
-/// with a CH343 and a CH340, both with WCH's drivers: open, set, read, write, drain, discard and close. Unplugging,
-/// flow control and a stopped line at close were not tried, nor was `usbser` with this library.
-/// The way of reading and writing is that of a trial which ran there with a CH340 and an adapter on `usbser`: a handle
-/// without `FILE_FLAG_OVERLAPPED`, so that the kernel writes to no memory after a call has returned, and the time
-/// limits of `SetCommTimeouts`.
+/// What `Port` asks of Windows. Tested against a stand-in for the calls. A version with synchronous calls was built on
+/// Windows by CI and run on Windows 11 with a CH343 and a CH340, both with WCH's drivers: open, set, read, write,
+/// drain, discard and close; there a `write` to a line stopped by XOFF never returned. Since then reads and writes are
+/// overlapped requests (`overlapped_windows.blood`), which was not run on Windows, nor was flow control with them.
 namespace serial
 
 priv const GENERIC_READ_WRITE: u32 = 0xC000_0000
 priv const OPEN_EXISTING: u32 = 3
+/// Reads and writes are requests that this end can stop waiting for: see `overlapped_windows.blood`.
+priv const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000
 priv const INVALID_HANDLE: u64 = 0xFFFF_FFFF_FFFF_FFFF
 
 priv const PURGE_TXABORT: u32 = 0x1
 priv const PURGE_RXABORT: u32 = 0x2
 priv const PURGE_TXCLEAR: u32 = 0x4
 priv const PURGE_RXCLEAR: u32 = 0x8
-
-priv const ERROR_INVALID_FUNCTION: u32 = 1
-priv const ERROR_FILE_NOT_FOUND: u32 = 2
-priv const ERROR_PATH_NOT_FOUND: u32 = 3
-priv const ERROR_ACCESS_DENIED: u32 = 5
-priv const ERROR_BAD_COMMAND: u32 = 22
-priv const ERROR_GEN_FAILURE: u32 = 31
-priv const ERROR_SHARING_VIOLATION: u32 = 32
-/// What `usbser` gave for a write that ran into its limit (measured).
-priv const ERROR_SEM_TIMEOUT: u32 = 121
-priv const ERROR_NO_SUCH_DEVICE: u32 = 433
-priv const ERROR_OPERATION_ABORTED: u32 = 995
-priv const ERROR_DEVICE_NOT_CONNECTED: u32 = 1167
-priv const ERROR_DEVICE_REMOVED: u32 = 1617
 
 /// The longest that one `WriteFile` may take.
 priv const WRITE_CALL_NS: u64 = 60_000_000_000
@@ -40,13 +26,10 @@ priv const PIECE_MAX: u64 = 4096
 priv const WINDOWS_SLICE_NS: u64 = 10_000_000
 /// How long `close` waits for the output, as long as Linux usually does.
 priv const CLOSE_WAIT_NS: u64 = 30_000_000_000
-
-/// What one `WriteFile` did: the octets it says it took, and the error, 0 for success.
-@derive(Copy)
-priv struct WriteDone {
-    priv count: u64
-    priv code: u32
-}
+/// What `close` gives an adapter for the octets it holds, where it does not flush: their time on the line, up to
+/// `TAIL_MAX_NS`. Neither number was tried.
+priv const TAIL_OCTETS: u64 = 128
+priv const TAIL_MAX_NS: u64 = 500_000_000
 
 /// The calls of Windows on a port, a service of their own so that the tests can stand in for them. The `code` of the
 /// errors is that of `GetLastError`.
@@ -56,8 +39,6 @@ priv service WinCalls {
     fn get_state(handle: u64, mut dcb: [u8; 28]) fails { std.os.Errno };
     fn set_state(handle: u64, dcb: [u8; 28]) fails { std.os.Errno };
     fn set_timeouts(handle: u64, timeouts: [u32; 5]) fails { std.os.Errno };
-    fn read(handle: u64, mut into: [u8; 4096]) -> u64 fails { std.os.Errno };
-    fn write(handle: u64, octets: [u8]) -> WriteDone;
     fn flush(handle: u64) fails { std.os.Errno };
     fn purge(handle: u64, what: u32) fails { std.os.Errno };
     /// The octets that the driver still has to send.
@@ -73,7 +54,7 @@ priv fn windows_failure() -> std.os.Errno needs { System } {
 priv layer WinCalls.Kernel: WinCalls needs { System } {
     fn open(path: [u16]) -> u64 fails { std.os.Errno } {
         // Not shared: nobody else can open the port while this handle lives.
-        let handle = System.create_file(path, GENERIC_READ_WRITE, 0, 0, OPEN_EXISTING, 0, 0)
+        let handle = System.create_file(path, GENERIC_READ_WRITE, 0, 0, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, 0)
         if handle == INVALID_HANDLE { fail windows_failure() }
         handle
     }
@@ -86,17 +67,6 @@ priv layer WinCalls.Kernel: WinCalls needs { System } {
     }
     fn set_timeouts(handle: u64, timeouts: [u32; 5]) fails { std.os.Errno } {
         if System.set_comm_timeouts(handle, timeouts) == 0 { fail windows_failure() }
-    }
-    fn read(handle: u64, mut into: [u8; 4096]) -> u64 fails { std.os.Errno } {
-        let done: u32 = 0
-        if System.read_file(handle, mut into, 4096, mut done, 0) == 0 { fail windows_failure() }
-        done.to_u64()
-    }
-    fn write(handle: u64, octets: [u8]) -> WriteDone {
-        let done: u32 = 0
-        let ok = System.write_file(handle, octets, octets.len.to_u32(), mut done, 0)
-        let code = if ok == 0 { System.last_error() } else { 0 }
-        WriteDone { count: done.to_u64(), code }
     }
     fn flush(handle: u64) fails { std.os.Errno } {
         if System.flush_file_buffers(handle) == 0 { fail windows_failure() }
@@ -114,55 +84,61 @@ priv layer WinCalls.Kernel: WinCalls needs { System } {
     fn sleep(ms: u32) { System.sleep(ms) }
 }
 
-/// The path for `CreateFileW`, ending in 0, for `COM3` or `\\.\COM3`, in any case of letters; `.None` for any other
-/// text, so that no file of that name is opened.
-priv fn windows_path(path: str) -> Option<Vec<u16>> {
-    let prefix = "\\\\.\\"
-    let start = if path.starts_with(prefix) { prefix.len() } else { 0 }
-    if path.len() < start + 4 { return .None }
-    for (at, lower) in [(0u64, 99u8), (1, 111), (2, 109)] {
-        // 0x20 turns an ASCII capital into its small letter.
-        if path.byte(start + at) | 0x20 != lower { return .None }
+/// Like `WinCalls`, for the requests. `start_read`, `start_write` and `result` give the code of `GetLastError`,
+/// or 0.
+priv service WinIo {
+    /// A new event with manual reset.
+    fn event() -> u64 fails { std.os.Errno };
+    fn close_event(event: u64);
+    fn start_read(handle: u64, mut into: [u8], mut overlapped: [u64]) -> u32;
+    fn start_write(handle: u64, octets: [u8], mut overlapped: [u64]) -> u32;
+    /// `WaitForSingleObject`.
+    fn wait(event: u64, ms: u32) -> u32;
+    /// `GetOverlappedResult` of a request that has ended, without waiting.
+    fn result(handle: u64, mut overlapped: [u64]) -> (u64, u32);
+    fn cancel(handle: u64, mut overlapped: [u64]);
+    /// Keeps the memory of a request that has not ended, for good.
+    fn park(move request: Request);
+}
+
+priv layer WinIo.Kernel: WinIo needs { System } {
+    fn event() -> u64 fails { std.os.Errno } {
+        let event = System.create_event(.None, 1, 0, .None)
+        if event == 0 { fail windows_failure() }
+        event
     }
-    let wide: Vec<u16> = []
-    for i in 0..prefix.len() { wide.push(prefix.byte(i).to_u16()) }
-    for letter in [67u16, 79, 77] { wide.push(letter) }
-    for i in (start + 3)..path.len() {
-        let digit = path.byte(i)
-        if digit < '0' || digit > '9' { return .None }
-        wide.push(digit.to_u16())
+    fn close_event(event: u64) { let _ = System.close_handle(event) }
+    fn start_read(handle: u64, mut into: [u8], mut overlapped: [u64]) -> u32 {
+        let length = into.len.to_u32()
+        if System.read_file(handle, mut into, length, .None, mut overlapped) == 0 { System.last_error() } else { 0 }
     }
-    wide.push(0)
-    .Some(move wide)
-}
-
-/// Whether `code` is taken to mean that the adapter is gone. Nothing was unplugged while this code was tried. Others
-/// have reported 5, 22, 31 and 1167 after unplugging, and Chromium takes 1617 so; 433 and 995 are guesses. On a port
-/// that is open, and so held by this program, 5 cannot mean that another one has it.
-priv fn windows_gone(code: u32) -> bool {
-    code == ERROR_ACCESS_DENIED || code == ERROR_BAD_COMMAND || code == ERROR_GEN_FAILURE
-        || code == ERROR_NO_SUCH_DEVICE || code == ERROR_OPERATION_ABORTED || code == ERROR_DEVICE_NOT_CONNECTED
-        || code == ERROR_DEVICE_REMOVED
-}
-
-priv fn windows_open_error(code: u32) -> Error {
-    if code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND || code == ERROR_NO_SUCH_DEVICE
-        || code == ERROR_DEVICE_NOT_CONNECTED {
-        return .NotFound
+    fn start_write(handle: u64, octets: [u8], mut overlapped: [u64]) -> u32 {
+        if System.write_file(handle, octets, octets.len.to_u32(), .None, mut overlapped) == 0 {
+            System.last_error()
+        } else {
+            0
+        }
     }
-    // Windows gives 5 for a port that is open elsewhere and for a missing right: see `Error.InUse`.
-    if code == ERROR_ACCESS_DENIED || code == ERROR_SHARING_VIOLATION { return .InUse }
-    .System { code: code.to_i32() }
-}
-
-/// The error of a port that was open and worked before.
-priv fn windows_error(code: u32) -> Error {
-    if windows_gone(code) { .Disconnected } else { .System { code: code.to_i32() } }
-}
-
-/// The error of setting a port that was just opened.
-priv fn windows_setup_error(code: u32) -> Error {
-    if code == ERROR_INVALID_FUNCTION { .NotSerial } else { windows_error(code) }
+    fn wait(event: u64, ms: u32) -> u32 { System.wait_for_single_object(event, ms) }
+    fn result(handle: u64, mut overlapped: [u64]) -> (u64, u32) {
+        let done: u32 = 0
+        let ok = System.get_overlapped_result(handle, mut overlapped, mut done, 0)
+        let code = if ok == 0 { System.last_error() } else { 0 }
+        (done.to_u64(), code)
+    }
+    fn cancel(handle: u64, mut overlapped: [u64]) { let _ = System.cancel_io(handle, mut overlapped) }
+    fn park(move request: Request) {
+        // A box of `std.hot` that nobody takes out again is never freed; the heap buffers do not move into it.
+        match std.hot.try_box_new_shared(move request) {
+            .Ok(_) => {}
+            // No box could be had. Returning would free what the kernel still uses, so this waits for good.
+            .Err(kept) => {
+                defer keep_request(kept)
+                let waiting = true
+                while waiting { System.sleep(1000) }
+            }
+        }
+    }
 }
 
 /// Sets the port and reads back what the driver made of it.
@@ -224,23 +200,33 @@ priv fn time_left(deadline: u64) -> u64 {
 }
 
 priv fn read_with(mut port: Port, mut into: std.bytes.Bytes, deadline: u64) -> u64
-    needs { WinCalls } fails { Error } {
-    let octets: [u8; 4096] = [0; 4096]
+    needs { WinCalls, WinIo } fails { Error } {
     loop {
         let wanted = comm_timeouts(time_left(deadline), 0)
         // The limit of writing stays as it is.
         wanted[4] = port.timeouts[4]
         use_timeouts(mut port, wanted)?
         let count = try {
-            let count = WinCalls.read(port.handle, mut octets)?
+            let event = WinIo.event()?
+            let request = request_of([0u8; 4096].to_vec())
+            arm(mut request, event)
+            defer keep_request(request)
+            let started = WinIo.start_read(port.handle, mut request.octets[0..4096], mut request.overlapped[0..4])
+            let ended = settle(port.handle, event, mut request, started, with_grace(deadline), PURGE_RXABORT)
+            // A request that was called off is a limit that the driver did not keep, not a port that is gone.
+            if ended.code != 0 && !(ended.cut && ended.code == ERROR_OPERATION_ABORTED) {
+                fail windows_error(ended.code)
+            }
+            let count = std.num.min(ended.count, request.octets.len())
             // Not tried: a read may give nothing for an adapter that is gone, where asking for the queue fails.
             if count == 0 { let _ = WinCalls.output_queue(port.handle)? }
-            std.num.min(count, 4096)
-        } catch { std.os.Errno { code } => fail windows_error(code.to_u32()) }
-        if count > 0 {
-            into.push_bytes(octets[0..count])
-            return count
+            if count > 0 { into.push_bytes(request.octets[0..count]) }
+            count
+        } catch {
+            std.os.Errno { code } => fail windows_error(code.to_u32()),
+            error => fail error
         }
+        if count > 0 { return count }
         if time_left(deadline) == 0 { return 0 }
     }
 }
@@ -251,16 +237,29 @@ priv fn piece_len(settings: Settings, call_ns: u64) -> u64 requires settings.bau
     std.num.clamp(fitting, PIECE_MIN, PIECE_MAX)
 }
 
-/// One `WriteFile` of the first piece of `octets`, which ends at `deadline` or after `WRITE_CALL_NS`.
-priv fn write_with(mut port: Port, octets: [u8], deadline: u64) -> Written needs { WinCalls } fails { Error } {
+/// One `WriteFile` of the first piece of `octets`, which ends at `deadline` or after `WRITE_CALL_NS`. When the driver
+/// does not end it by itself, it is called off shortly after `deadline`, and nothing of it may be written again unless
+/// all of it went out.
+priv fn write_with(mut port: Port, octets: [u8], deadline: u64) -> Written needs { WinCalls, WinIo } fails { Error } {
     let call_ns = std.num.min(WRITE_CALL_NS, time_left(deadline))
     let wanted = port.timeouts
     let limits = comm_timeouts(0, call_ns)
     wanted[4] = limits[4]
     use_timeouts(mut port, wanted)?
     let piece = std.num.min(piece_len(port.settings, call_ns), octets.len)
-    let done = WinCalls.write(port.handle, octets[0..piece])
+    let event = try { WinIo.event()? } catch { std.os.Errno { code } => fail windows_error(code.to_u32()) }
+    // A copy: the kernel may read it after this returns, when it does not give the request up.
+    let request = request_of(octets[0..piece].to_vec())
+    arm(mut request, event)
+    defer keep_request(request)
+    let started = WinIo.start_write(port.handle, request.octets[0..piece], mut request.overlapped[0..4])
+    let done = settle(port.handle, event, mut request, started, with_grace(deadline), PURGE_TXABORT)
     let count = std.num.min(done.count, piece)
+    if done.cut {
+        let expected = done.code == 0 || done.code == ERROR_OPERATION_ABORTED || done.code == ERROR_SEM_TIMEOUT
+        if !expected { fail windows_error(done.code) }
+        return Written { count, gave_up: count < piece }
+    }
     if done.code == 0 { return Written { count, gave_up: false } }
     if done.code == ERROR_SEM_TIMEOUT { return Written { count, gave_up: true } }
     fail windows_error(done.code)
@@ -294,15 +293,30 @@ priv fn thrown_away(handle: u64) -> bool needs { WinCalls } {
     } catch { std.os.Errno { .. } => false }
 }
 
+/// Whether flow control can stop the line, as the driver says it is set; also when it cannot say.
+priv fn can_be_stopped(handle: u64) -> bool needs { WinCalls } {
+    let dcb: [u8; 28] = [0; 28]
+    put_u32(mut dcb, 0, 28)
+    try {
+        WinCalls.get_state(handle, mut dcb)?
+        u32_at(dcb, DCB_AT_FLAGS) & (DCB_OUT_CTS | DCB_OUT_DSR | DCB_OUT_X) != 0
+    } catch { std.os.Errno { .. } => true }
+}
+
 /// Waits until the driver has sent its queue, at most `wait_ns`, then closes. What is left after that time is thrown
-/// away: `FlushFileBuffers` and `CloseHandle` could wait for a stopped line for ever.
-priv fn close_with(handle: u64, wait_ns: u64) needs { WinCalls } {
+/// away. With flow control nothing is flushed, because `FlushFileBuffers` has no limit and the line can stop at any
+/// time: the adapter is given `tail_ns` for the octets it may still hold.
+priv fn close_with(handle: u64, tail_ns: u64, wait_ns: u64) needs { WinCalls } {
     let until = deadline_after(wait_ns)
     loop {
-        // A port that cannot say what waits (its adapter is gone) is flushed, which then fails at once.
+        // A port that cannot say what waits (its adapter is gone) counts as empty.
         let waiting = try { WinCalls.output_queue(handle)? } catch { std.os.Errno { .. } => 0 }
         if waiting == 0 {
-            let _ = flushed(handle)
+            if can_be_stopped(handle) {
+                WinCalls.sleep(timeout_ms(tail_ns))
+            } else {
+                let _ = flushed(handle)
+            }
             break
         }
         if time_left(until) == 0 {
@@ -324,14 +338,14 @@ priv fn windows_change(mut port: Port, settings: Settings) needs { System } fail
 
 priv fn windows_read_before(mut port: Port, mut into: std.bytes.Bytes, deadline: u64) -> u64
     needs { System } fails { Error } {
-    provide { WinCalls.Kernel } { read_with(mut port, mut into, deadline)? }
+    provide { WinCalls.Kernel, WinIo.Kernel } { read_with(mut port, mut into, deadline)? }
 }
 
 priv fn windows_write_now(mut port: Port, octets: [u8], deadline: u64) -> Written needs { System } fails { Error } {
-    provide { WinCalls.Kernel } { write_with(mut port, octets, deadline)? }
+    provide { WinCalls.Kernel, WinIo.Kernel } { write_with(mut port, octets, deadline)? }
 }
 
-/// Windows has nothing to wait on here: `WriteFile` itself waits. This only keeps a driver that returns at once from
+/// Windows has nothing to wait on here: each call that writes waits. This only keeps a driver that returns at once from
 /// being asked without a pause.
 priv fn windows_wait_room(mut port: Port, deadline: u64) needs { System } {
     provide { WinCalls.Kernel } { wait_room_with(deadline) }
@@ -350,6 +364,7 @@ priv fn windows_discard_output(mut port: Port) needs { System } fails { Error } 
 }
 
 priv fn windows_close(move port: Port) needs { System } {
-    let Port { handle, .. } = move port
-    provide { WinCalls.Kernel } { close_with(handle, CLOSE_WAIT_NS) }
+    let Port { handle, settings, .. } = move port
+    let tail_ns = std.num.min(settings.duration_ns(TAIL_OCTETS), TAIL_MAX_NS)
+    provide { WinCalls.Kernel } { close_with(handle, tail_ns, CLOSE_WAIT_NS) }
 }

@@ -1,0 +1,130 @@
+namespace serial
+
+// A stopped line against the stand-in of `port_windows_tests.blood`. None of this shows what Windows or a driver does.
+
+priv const SHORT_NS: u64 = 20_000_000
+
+/// What a write to a driver that never ends it did, and what the stand-in was asked.
+@derive(Copy)
+priv struct Stuck {
+    priv written: Written
+    priv cancelled: u32
+    priv parked: u32
+    priv purged: u32
+    priv took_ns: u64
+}
+
+/// One write of 100 octets to a driver that never ends it.
+priv fn stuck_write(cancel_fails: bool, cancelled_count: u64) -> Stuck fails { Error } {
+    let state = fake()
+    state.stuck_from = 1
+    state.cancel_fails = cancel_fails
+    state.cancelled_count = cancelled_count
+    provide { Stand(state), Requests(state) } {
+        let port = windows_port()
+        defer drop_port(move port)
+        let before = std.perf.now_ns()
+        let written = one_write(mut port, 100, SHORT_NS)?
+        let took_ns = std.perf.now_ns() - before
+        let cancelled = state.cancelled.load(.SeqCst)
+        Stuck { written, cancelled, parked: state.parked.load(.SeqCst), purged: state.purged.load(.SeqCst), took_ns }
+    }
+}
+
+test "a write that the driver never ends is called off after the limit" {
+    let stuck = stuck_write(false, 0)?
+    assert stuck.written.count == 0 && stuck.written.gave_up
+    assert stuck.cancelled == 1 && stuck.parked == 0 && stuck.purged == 0
+    assert stuck.took_ns >= SHORT_NS && stuck.took_ns < 2_000_000_000
+}
+
+test "a write that was called off counts what the driver says went out, and nothing is written again" {
+    let stuck = stuck_write(false, 12)?
+    assert stuck.written.count == 12 && stuck.written.gave_up
+}
+
+test "a write that cannot be called off returns all the same and its memory is kept" {
+    let stuck = stuck_write(true, 12)?
+    assert stuck.written.count == 0 && stuck.written.gave_up
+    assert stuck.cancelled == 1 && stuck.parked == 1
+    assert stuck.purged == PURGE_TXABORT
+    assert stuck.took_ns < 2_000_000_000
+}
+
+test "a stop in a later piece ends the writing with what went out before" {
+    let state = fake()
+    state.stuck_from = 3
+    provide { Stand(state), Requests(state) } {
+        let port = windows_port()
+        defer drop_port(move port)
+        let octets: [u8; 2000] = [0x55; 2000]
+        let written: u64 = 0
+        let ended = loop {
+            let taken = write_with(mut port, octets[written..2000], deadline_after(SHORT_NS))?
+            match after_write(written, taken, false) {
+                .Took(total) => { written = total }
+                other => break other
+            }
+        }
+        // Two pieces went out; the third was called off and is not sent again.
+        assert written > 0 && written < 2000
+        assert ended == .TimedOut(written)
+        assert state.writes.load(.SeqCst) == 3
+    }
+}
+
+test "a read that the driver does not end returns nothing after the limit" {
+    let state = fake()
+    state.stuck_from = 1
+    state.writes.store(1, .SeqCst)
+    provide { Stand(state), Requests(state) } {
+        let port = windows_port()
+        defer drop_port(move port)
+        let into = std.bytes.Bytes.new()
+        assert read_with(mut port, mut into, deadline_after(SHORT_NS))? == 0
+        assert state.cancelled.load(.SeqCst) == 1
+    }
+}
+
+test "close waits for the queue, then flushes and closes" {
+    let state = fake()
+    state.queued.store(300, .SeqCst)
+    state.sent_per_look = 100
+    provide { Stand(state) } { close_with(7, 0, 60_000_000_000) }
+    assert state.queued.load(.SeqCst) == 0
+    assert state.flushed.load(.SeqCst) == 1
+    assert state.purged.load(.SeqCst) == 0
+    assert state.closed.load(.SeqCst) == 1
+}
+
+/// Closes a port that is set to `flow` and has nothing queued: the flushes, the milliseconds slept and the closes.
+priv fn close_stopped(flow: FlowControl) -> (u32, u32, u32) {
+    let state = fake()
+    state.flags.store(dcb_flags(Settings { baud: 9600, flow }), .SeqCst)
+    provide { Stand(state) } { close_with(7, 133_000_000, 60_000_000_000) }
+    (state.flushed.load(.SeqCst), state.slept.load(.SeqCst), state.closed.load(.SeqCst))
+}
+
+test "close does not flush a line that flow control can stop, and gives the adapter time" {
+    assert close_stopped(.XonXoff) == (0, 133, 1)
+    assert close_stopped(.RtsCts) == (0, 133, 1)
+    assert close_stopped(.None) == (1, 0, 1)
+}
+
+test "close gives up on a queue that stands still, and does not flush it" {
+    let state = fake()
+    state.queued.store(300, .SeqCst)
+    state.flags.store(dcb_flags(Settings { baud: 9600, flow: .XonXoff }), .SeqCst)
+    provide { Stand(state) } { close_with(7, 0, 1_000_000) }
+    assert state.purged.load(.SeqCst) == 0x5
+    assert state.flushed.load(.SeqCst) == 0
+    assert state.closed.load(.SeqCst) == 1
+}
+
+test "a port whose adapter is gone is closed all the same" {
+    let state = fake()
+    state.queued.store(300, .SeqCst)
+    state.error_in_use = 31
+    provide { Stand(state) } { close_with(7, 0, 60_000_000_000) }
+    assert state.closed.load(.SeqCst) == 1
+}

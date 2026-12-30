@@ -4,6 +4,7 @@ Package {
     ffi: Ffi { symbols: ["open", "read", "write", "close", "ioctl", "flock", "CreateFileW", "CloseHandle", "GetLastError", "ReadFile",
         "WriteFile", "FlushFileBuffers", "GetCommState", "SetCommState", "SetCommTimeouts", "PurgeComm",
         "ClearCommError", "Sleep",
+        "CreateEventW", "WaitForSingleObject", "GetOverlappedResult", "CancelIoEx",
         "EscapeCommFunction", "GetCommModemStatus", "SetCommBreak", "ClearCommBreak",
         "SetupDiGetClassDevsW", "SetupDiEnumDeviceInfo", "SetupDiGetDeviceInstanceIdW",
         "SetupDiGetDeviceRegistryPropertyW", "SetupDiGetDevicePropertyW", "SetupDiOpenDevRegKey",
