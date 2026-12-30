@@ -108,7 +108,6 @@ jobs:
         run: blood lint
 
       - name: Test
-        continue-on-error: true
         shell: pwsh
         run: blood test
 
