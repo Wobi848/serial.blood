@@ -1,0 +1,55 @@
+/// A pseudo-terminal of macOS for the tests: the other end of the line, made without any outside program.
+///
+/// Requests after xnu's bsd/sys/ttycom.h: what `grantpt`, `unlockpt` and `ptsname` do.
+namespace serial
+
+/// `_IO('t', 84)`.
+priv const MACOS_TIOCPTYGRANT: u64 = 0x2000_7454
+/// `_IO('t', 82)`.
+priv const MACOS_TIOCPTYUNLK: u64 = 0x2000_7452
+/// `_IOC(IOC_OUT, 't', 83, 128)`.
+priv const MACOS_TIOCPTYGNAME: u64 = 0x4080_7453
+
+priv fn macos_make_pty() -> Pty needs { System } fails { Error, std.os.Errno, std.Malformed } {
+    let master = macos_open_descriptor("/dev/ptmx")?
+    let _ = System.bsd_ioctl_number(master, MACOS_TIOCPTYGRANT, 0)?
+    let _ = System.bsd_ioctl_number(master, MACOS_TIOCPTYUNLK, 0)?
+    let name: [u8; 128] = [0; 128]
+    let _ = System.bsd_ioctl_octets(master, MACOS_TIOCPTYGNAME, mut name)?
+    let path = std.bytes.Bytes.new()
+    for octet in name {
+        if octet == 0 { break }
+        path.push_bytes([octet])
+    }
+    Pty { master, path: path.to_str()? }
+}
+
+/// Hangs up the line, as unplugging an adapter does.
+priv fn macos_hang_up(pty: Pty) needs { System } { let _ = System.bsd_close(pty.master) }
+
+/// At most about 1000 octets may be unread at once: the terminal takes no more.
+priv fn macos_send_to(pty: Pty, octets: [u8]) needs { System } fails { std.os.Errno } {
+    let written: u64 = 0
+    while written < octets.len { written += System.bsd_write(pty.master, octets[written..octets.len])?.to_u64() }
+}
+
+/// What the port sent: reads until `count` octets have come or nothing comes for `quiet_ns`.
+priv fn macos_receive_from(pty: Pty, count: u64, quiet_ns: u64) -> std.bytes.Bytes
+    needs { System, std.sys.Poll } fails { Error }
+{
+    let received = std.bytes.Bytes.new()
+    let poller = poller_for(pty.master, .Readable)?
+    while received.len() < count {
+        let came = macos_read_now(pty.master, mut received)?
+        if came == 0 && !wait_until(mut poller, deadline_after(quiet_ns))? { break }
+    }
+    close_poller(mut poller)
+    received
+}
+
+/// The line as the kernel holds it; the master answers for the port side.
+priv fn macos_termios_at(pty: Pty) -> [u8; 72] needs { System } fails { std.os.Errno } {
+    let octets: [u8; 72] = [0; 72]
+    let _ = System.bsd_ioctl_octets(pty.master, MACOS_TIOCGETA, mut octets)?
+    octets
+}

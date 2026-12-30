@@ -33,11 +33,16 @@ pub struct PortInfo {
 /// Whatever else cannot be read leaves the names of that port `None`.
 ///
 /// On Windows it is `Unsupported`: `list_ports` lists the ports there, and on Linux too.
+/// On macOS it is `Unsupported` for now.
 pub fn list() -> Vec<PortInfo> needs { std.sys.Fs } fails { Error } {
-    if std.os.target() is .Windows { windows_list()? } else { linux_list()? }
+    match std.os.target() {
+        .Windows => windows_list()?,
+        .MacOs => macos_list()?,
+        _ => linux_list()?,
+    }
 }
 
-/// On Linux exactly what `list` gives, and fails as it does. On Windows the COM ports, in the same order, without
+/// On macOS `Unsupported` for now. On Linux exactly what `list` gives, and fails as it does. On Windows the COM ports, in the same order, without
 /// opening one. On Windows 11 it named a CH343 and a CH340 (WCH's drivers) with their numbers and the serial number of
 /// the CH343, and left out two entries of adapters that were not plugged in.
 ///
@@ -52,7 +57,11 @@ pub fn list() -> Vec<PortInfo> needs { std.sys.Fs } fails { Error } {
 ///
 /// It fails with `Error.Denied` or `Error.System` if Windows does not give one of the three lists.
 pub fn list_ports() -> Vec<PortInfo> needs { System, std.sys.Fs } fails { Error } {
-    if std.os.target() is .Windows { windows_list_ports()? } else { linux_list()? }
+    match std.os.target() {
+        .Windows => windows_list_ports()?,
+        .MacOs => macos_list()?,
+        _ => linux_list()?,
+    }
 }
 
 /// A name that a device or its driver tells. It is foreign input: no control characters, a bounded length.

@@ -1,0 +1,4 @@
+/// The list of ports on macOS, which this library does not make yet.
+namespace serial
+
+priv fn macos_list() -> Vec<PortInfo> fails { Error } { fail Error.Unsupported }

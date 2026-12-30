@@ -1,0 +1,252 @@
+/// What `Port` asks of macOS. NOT TRIED ON ADAPTERS.
+///
+/// Numbers after xnu's bsd/sys/ttycom.h, fcntl.h, errno.h, filio.h and ioccom.h and IOSerialFamily's ioss.h; what the
+/// kernel does with the calls after xnu's bsd/kern/tty.c, tty_dev.c and IOSerialFamily's IOSerialBSDClient.cpp.
+namespace serial
+
+priv const MACOS_O_RDWR: i32 = 0x2
+priv const MACOS_O_NONBLOCK: i32 = 0x4
+priv const MACOS_O_NOCTTY: i32 = 0x20000
+priv const MACOS_O_CLOEXEC: i32 = 0x100_0000
+
+/// `_IOR('t', 19, struct termios)`, the struct being 72 octets.
+priv const MACOS_TIOCGETA: u64 = 0x4048_7413
+/// `_IOW('t', 20, struct termios)`: what `tcsetattr` with `TCSANOW` does.
+priv const MACOS_TIOCSETA: u64 = 0x8048_7414
+/// `_IOW('T', 2, speed_t)` of ioss.h, a `speed_t` being 8 octets: any speed, after the settings.
+priv const MACOS_IOSSIOSPEED: u64 = 0x8008_5402
+priv const MACOS_TIOCEXCL: u64 = 0x2000_740d
+priv const MACOS_TIOCNXCL: u64 = 0x2000_740e
+/// `_IOW('t', 16, int)`: throws away the queues named in the `int`.
+priv const MACOS_TIOCFLUSH: u64 = 0x8004_7410
+priv const MACOS_FREAD: u32 = 1
+priv const MACOS_FWRITE: u32 = 2
+/// `_IO('t', 94)`: what `tcdrain` does.
+priv const MACOS_TIOCDRAIN: u64 = 0x2000_745e
+
+priv const MACOS_ENODEV: i32 = 19
+priv const MACOS_EAGAIN: i32 = 35
+
+/// How long `close` watches the output at most, as long as Linux's kernel usually does.
+priv const MACOS_CLOSE_WAIT_NS: u64 = 30_000_000_000
+priv const MACOS_CLOSE_SLICE_NS: u64 = 5_000_000
+/// The time `close` adds for what an adapter holds: that of so many octets, at most `MACOS_TAIL_MAX_NS`.
+priv const MACOS_TAIL_OCTETS: u64 = 128
+priv const MACOS_TAIL_MAX_NS: u64 = 500_000_000
+
+/// The error of opening and claiming.
+priv fn macos_error_of(code: i32) -> Error {
+    if code == ENOENT || code == ENXIO || code == MACOS_ENODEV { return .NotFound }
+    if code == EACCES || code == EPERM { return .Denied }
+    if code == EBUSY || code == MACOS_EAGAIN { return .InUse }
+    if code == ENOTTY || code == EINVAL || code == EISDIR { return .NotSerial }
+    .System { code }
+}
+
+/// The error of the first question about the terminal: a driver without terminals answers ENOTTY or, as that of
+/// `/dev/null` does, ENODEV.
+priv fn macos_probe_error(code: i32) -> Error {
+    if code == MACOS_ENODEV { .NotSerial } else { macos_error_of(code) }
+}
+
+/// Where the line is free again after `duration` more, `free_at` being where it was; points on the monotonic clock.
+priv fn macos_line_free_after(free_at: u64, now: u64, duration: u64) -> u64 {
+    std.u64.saturating_add(std.num.max(free_at, now), duration)
+}
+
+/// Whether `close` has waited enough: nothing is in the terminal's queue and the time on the line is over (`free_at`,
+/// 0 when nothing was written, and `tail` for the adapter), or the limit is reached.
+priv fn macos_close_over(waiting: u64, now: u64, free_at: u64, tail: u64, deadline: u64) -> bool {
+    if now >= deadline { return true }
+    waiting == 0 && (free_at == 0 || now >= std.u64.saturating_add(free_at, tail))
+}
+
+priv fn macos_open(path: str, settings: Settings) -> Port needs { System, std.sys.Poll } fails { Error } {
+    macos_take(macos_open_descriptor(path)?, settings)?
+}
+
+/// Makes the open descriptor `fd` a port, or closes it.
+priv fn macos_take(fd: i32, settings: Settings) -> Port needs { System, std.sys.Poll } fails { Error } {
+    errdefer macos_close_descriptor(fd)
+    // Claimed before anything is changed: a port that another program holds is not disturbed.
+    macos_claim(fd)?
+    errdefer macos_release_exclusive(fd)
+    try {
+        macos_apply(fd, settings)?
+        macos_flush(fd, MACOS_FREAD)?
+    } catch { std.os.Errno { code } => fail error_in_use(code), error => fail error }
+    let readable = poller_for(fd, .Readable)?
+    errdefer close_poller(mut readable)
+    let writable = poller_for(fd, .Writable)?
+    let released = Released { dtr: false, rts: false }
+    Port { fd, handle: 0, settings, released, timeouts: [0; 5], queues: [move readable, move writable],
+        spare: 0, parked: false,
+        stale: std.sync.Atomic.new(0) }
+}
+
+/// Takes the terminal behind `fd` for this program alone with TIOCEXCL. There is no lock besides it: macOS answers
+/// `flock` on a device with ENOTSUP.
+priv fn macos_claim(fd: i32) needs { System } fails { Error } {
+    let line: [u8; 72] = [0; 72]
+    try {
+        let _ = System.bsd_ioctl_octets(fd, MACOS_TIOCGETA, mut line)?
+    } catch { std.os.Errno { code } => fail macos_probe_error(code) }
+    // IOSerialBSDClient answers EBUSY when the port is exclusive already: that is how root, who may open it, learns.
+    try {
+        let _ = System.bsd_ioctl_number(fd, MACOS_TIOCEXCL, 0)?
+    } catch { std.os.Errno { code } => fail macos_error_of(code) }
+}
+
+priv fn macos_open_descriptor(path: str) -> i32 needs { System } fails { Error } {
+    provide { std.mem.Arena } {
+        try {
+            let flags = MACOS_O_RDWR | MACOS_O_NOCTTY | MACOS_O_NONBLOCK | MACOS_O_CLOEXEC
+            System.bsd_open(std.ffi.CStr.from_str(path)?, flags, 0)?
+        } catch {
+            // A NUL octet: no file can have such a name.
+            std.Malformed { .. } => fail Error.NotFound,
+            std.os.Errno { code } => fail macos_error_of(code)
+        }
+    }
+}
+
+priv fn macos_close_descriptor(fd: i32) needs { System } { let _ = System.bsd_close(fd) }
+
+/// An error changes nothing: the descriptor is about to be closed.
+priv fn macos_release_exclusive(fd: i32) needs { System } {
+    let _ = System.bsd_ioctl_number(fd, MACOS_TIOCNXCL, 0) ?? -1
+}
+
+priv fn macos_flush(fd: i32, queues: u32) needs { System } fails { std.os.Errno } {
+    let octets = int_of(queues)
+    let _ = System.bsd_ioctl_octets(fd, MACOS_TIOCFLUSH, mut octets)?
+}
+
+/// Sets a speed that termios does not take.
+priv fn macos_set_speed(fd: i32, speed: u32) needs { System } fails { Error } {
+    let octets: [u8; 8] = [0; 8]
+    put_u32(mut octets, 0, speed)
+    try {
+        let _ = System.bsd_ioctl_octets(fd, MACOS_IOSSIOSPEED, mut octets)?
+    } catch {
+        std.os.Errno { code } => {
+            // A pseudo-terminal does not know the request (ENOTTY); a driver that cannot make the speed says EINVAL.
+            if code == ENOTTY || code == EINVAL { fail Error.Refused { setting: .Speed } }
+            fail Error.System { code }
+        }
+    }
+}
+
+/// Sets the port in the order that termios_macos.blood names and reads back what the driver made of it.
+priv fn macos_apply(fd: i32, settings: Settings) needs { System } fails { Error, std.os.Errno } {
+    if refused_on_macos(settings) is .Some(setting) { fail Error.Refused { setting } }
+    let wanted = macos_termios_of(settings)
+    let _ = System.bsd_ioctl_octets(fd, MACOS_TIOCSETA, mut wanted)?
+    if macos_speed_to_set_after(settings).is_some() { macos_set_speed(fd, settings.baud)? }
+    let taken: [u8; 72] = [0; 72]
+    let _ = System.bsd_ioctl_octets(fd, MACOS_TIOCGETA, mut taken)?
+    if refused_macos_setting(settings, taken) is .Some(setting) { fail Error.Refused { setting } }
+}
+
+priv fn macos_change(mut port: Port, settings: Settings) needs { System } fails { Error } {
+    try { macos_apply(port.fd, settings)? } catch { std.os.Errno { code } => fail error_in_use(code), error => fail error }
+}
+
+/// `read` up to `deadline`, a point on the monotonic clock: 0 when nothing came before it.
+priv fn macos_read_before(mut port: Port, mut into: std.bytes.Bytes, deadline: u64) -> u64
+    needs { System, std.sys.Poll } fails { Error }
+{
+    loop {
+        let count = macos_read_now(port.fd, mut into)?
+        if count > 0 || !wait_until(mut port.queues[READABLE], deadline)? { return count }
+    }
+}
+
+priv fn macos_read_now(fd: i32, mut into: std.bytes.Bytes) -> u64 needs { System } fails { Error } {
+    let octets: [u8; 4096] = [0; 4096]
+    let count = try { System.bsd_read(fd, mut octets)? } catch {
+        std.os.Errno { code } => {
+            if code == MACOS_EAGAIN || code == EINTR { return 0 }
+            fail error_in_use(code)
+        }
+    }
+    // With VMIN 1 nothing there is EAGAIN, so this is the end of the file: the line has hung up.
+    if count == 0 { fail Error.Disconnected }
+    into.push_bytes(octets[0..count.to_u64()])
+    count.to_u64()
+}
+
+/// Hands the port what it takes of `octets` without waiting and returns how many it took.
+priv fn macos_write_now(mut port: Port, octets: [u8]) -> u64 needs { System } fails { Error } {
+    let count = try { System.bsd_write(port.fd, octets)? } catch {
+        std.os.Errno { code } => {
+            if code != MACOS_EAGAIN && code != EINTR { fail error_in_use(code) }
+            0
+        }
+    }
+    let taken = count.to_u64()
+    if taken > 0 {
+        // For `close`: on macOS `stale` is where the line is free again.
+        let duration = port.settings.duration_ns(taken)
+        let free_at = macos_line_free_after(port.stale.load(.SeqCst), std.perf.now_ns(), duration)
+        port.stale.store(free_at, .SeqCst)
+    }
+    taken
+}
+
+/// Waits until the port may have room again, at most until `deadline`: as on Linux, in short slices.
+priv fn macos_wait_room(mut port: Port, deadline: u64) needs { std.sys.Poll } fails { Error } {
+    linux_wait_room(mut port, deadline)?
+}
+
+priv fn macos_drain(mut port: Port) needs { System } fails { Error } {
+    loop {
+        try {
+            let _ = System.bsd_ioctl_number(port.fd, MACOS_TIOCDRAIN, 0)?
+            return
+        } catch { std.os.Errno { code } => if code != EINTR { fail error_in_use(code) } }
+    }
+}
+
+priv fn macos_discard_input(mut port: Port) needs { System } fails { Error } {
+    try { macos_flush(port.fd, MACOS_FREAD)? } catch { std.os.Errno { code } => fail error_in_use(code) }
+}
+
+priv fn macos_discard_output(mut port: Port) needs { System } fails { Error } {
+    try { macos_flush(port.fd, MACOS_FWRITE)? } catch { std.os.Errno { code } => fail error_in_use(code) }
+    port.stale.store(0, .SeqCst)
+}
+
+/// Waits for the output, at most `MACOS_CLOSE_WAIT_NS`: the kernel does not wait when a non-blocking descriptor is
+/// closed (`ttylclose`) and throws the output away. A port that cannot be asked any more is not waited for.
+/// `timer` is a queue of the port, emptied here so that waiting on it is a pause.
+priv fn macos_wait_sent(fd: i32, mut timer: std.sys.Poller, free_at: u64, tail: u64)
+    needs { System, std.sys.Poll }
+{
+    std.sys.Poll.deregister(mut timer, fd) ?? ()
+    let events: Vec<std.sys.PollEvent> = []
+    let deadline = deadline_after(MACOS_CLOSE_WAIT_NS)
+    loop {
+        let asked = try { macos_waiting(fd, MACOS_TIOCOUTQ)? }
+        let .Ok(waiting) = asked else { return }
+        if macos_close_over(waiting, std.perf.now_ns(), free_at, tail, deadline) {
+            // What is left is thrown away here, so that the kernel has nothing to wait for.
+            if waiting > 0 { macos_flush(fd, MACOS_FWRITE) ?? () }
+            return
+        }
+        let _ = std.sys.Poll.wait(mut timer, mut events, .Some(MACOS_CLOSE_SLICE_NS)) ?? 0
+    }
+}
+
+priv fn macos_close(move port: Port) needs { System, std.sys.Poll } {
+    let Port { fd, settings, queues, stale, .. } = move port
+    let tail = std.num.min(settings.duration_ns(MACOS_TAIL_OCTETS), MACOS_TAIL_MAX_NS)
+    let first = true
+    for queue in mut queues {
+        if first { macos_wait_sent(fd, mut queue, stale.load(.SeqCst), tail) }
+        first = false
+        close_poller(mut queue)
+    }
+    macos_release_exclusive(fd)
+    macos_close_descriptor(fd)
+}

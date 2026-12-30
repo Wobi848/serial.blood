@@ -16,6 +16,7 @@ priv const MACOS_AT_CFLAG: u64 = 16
 /// `c_cc` begins at 32; `VSTART` is 12, `VSTOP` 13, `VMIN` 16 and `VTIME` 17.
 priv const MACOS_AT_VSTART: u64 = 44
 priv const MACOS_AT_VSTOP: u64 = 45
+priv const MACOS_AT_VMIN: u64 = 48
 priv const MACOS_AT_ISPEED: u64 = 56
 priv const MACOS_AT_OSPEED: u64 = 64
 
@@ -95,7 +96,8 @@ priv fn put_macos_speed(mut octets: [u8], at: u64, speed: u32) requires at + 8 <
     put_u32(mut octets, at + 4, 0)
 }
 
-/// Raw mode with `settings`, `CLOCAL` and `CREAD` on, `VMIN` and `VTIME` 0. The flag words are 8 octets each; no flag
+/// Raw mode with `settings`, `CLOCAL` and `CREAD` on, `VMIN` 1 and `VTIME` 0: with `VMIN` 0 a read without blocking
+/// gives 0 both when nothing is there and when the line has hung up (tty.c, `ttread`). The flag words are 8 octets each; no flag
 /// used here is in their upper half. The start and stop characters are there also without XON/XOFF, since the driver
 /// is handed them at every `tcsetattr`.
 priv fn macos_termios_of(settings: Settings) -> [u8; 72] {
@@ -107,6 +109,7 @@ priv fn macos_termios_of(settings: Settings) -> [u8; 72] {
     put_u32(mut octets, MACOS_AT_CFLAG, control)
     octets[MACOS_AT_VSTART] = START
     octets[MACOS_AT_VSTOP] = STOP
+    octets[MACOS_AT_VMIN] = 1
     let speed = if macos_termios_speed(settings.baud) { settings.baud } else { MACOS_STAND_IN_SPEED }
     put_macos_speed(mut octets, MACOS_AT_ISPEED, speed)
     put_macos_speed(mut octets, MACOS_AT_OSPEED, speed)

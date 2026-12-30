@@ -4,8 +4,13 @@ namespace serial
 /// How many octets have arrived and wait to be read. It does not wait and takes nothing away.
 /// Linux counts at most 4095: more may have arrived and be held behind them, and they are counted as `read` makes room.
 /// On Windows it is the driver's count (`cbInQue`).
+/// On macOS (NOT TRIED ON ADAPTERS) it is FIONREAD: what the kernel's terminal holds.
 pub fn Port.input_waiting(port: Port) -> u64 needs { System } fails { Error } {
-    if std.os.target() is .Windows { windows_input_waiting(port)? } else { linux_input_waiting(port)? }
+    match std.os.target() {
+        .Windows => windows_input_waiting(port)?,
+        .MacOs => macos_input_waiting(port)?,
+        _ => linux_input_waiting(port)?,
+    }
 }
 
 /// How many octets the driver says it still has to send. It does not wait.
@@ -22,6 +27,13 @@ pub fn Port.input_waiting(port: Port) -> u64 needs { System } fails { Error } {
 /// 0. With WCH's drivers it was 0 after a `write` on a running line and also after one that CTS held back (nothing
 /// arrived), and stayed at 200 after a `write` of 200 octets to a line stopped by XOFF was called off. After
 /// `discard_output` it was 0, also 100 ms later.
+/// On macOS (NOT TRIED ON ADAPTERS) it is TIOCOUTQ, which counts only what the kernel's terminal has not yet handed
+/// to the driver: 0 does not mean that the driver is done. A pseudo-terminal counts what the other end has not read.
+/// After the other end of a pseudo-terminal closed, this and `input_waiting` may give a number, not `Disconnected`.
 pub fn Port.output_waiting(port: Port) -> u64 needs { System } fails { Error } {
-    if std.os.target() is .Windows { windows_output_waiting(port)? } else { linux_output_waiting(port)? }
+    match std.os.target() {
+        .Windows => windows_output_waiting(port)?,
+        .MacOs => macos_output_waiting(port)?,
+        _ => linux_output_waiting(port)?,
+    }
 }

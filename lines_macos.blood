@@ -1,0 +1,44 @@
+/// The control lines as macOS takes and gives them. NOT TRIED ON ADAPTERS.
+///
+/// Requests after xnu's bsd/sys/ttycom.h, whose `TIOCM_` bits are those of Linux; errors after errno.h.
+namespace serial
+
+/// `_IOR('t', 106, int)`.
+priv const MACOS_TIOCMGET: u64 = 0x4004_746a
+/// `_IOW('t', 108, int)`: sets the lines whose bits are given, and no other.
+priv const MACOS_TIOCMBIS: u64 = 0x8004_746c
+/// `_IOW('t', 107, int)`: clears them.
+priv const MACOS_TIOCMBIC: u64 = 0x8004_746b
+
+priv const MACOS_ENOTSUP: i32 = 45
+priv const MACOS_EOPNOTSUPP: i32 = 102
+
+/// The request and the octets of its `int` that assert (`on`) or release `line`.
+priv fn macos_line_request(line: Line, on: bool) -> (u64, [u8; 4]) {
+    let (_, bits) = line_request(line, on)
+    (if on { MACOS_TIOCMBIS } else { MACOS_TIOCMBIC }, bits)
+}
+
+/// The error of a call on an open port that the driver may not have. A pseudo-terminal answers ENOTTY.
+priv fn macos_line_error(code: i32) -> Error {
+    if code == ENOTTY || code == EINVAL || code == MACOS_ENOTSUP || code == MACOS_EOPNOTSUPP {
+        .Unsupported
+    } else {
+        error_in_use(code)
+    }
+}
+
+priv fn macos_set_line(mut port: Port, line: Line, on: bool) needs { System } fails { Error } {
+    let (request, bits) = macos_line_request(line, on)
+    try {
+        let _ = System.bsd_ioctl_octets(port.fd, request, mut bits)?
+    } catch { std.os.Errno { code } => fail macos_line_error(code) }
+}
+
+priv fn macos_input_lines(port: Port) -> InputLines needs { System } fails { Error } {
+    let octets: [u8; 4] = [0; 4]
+    try {
+        let _ = System.bsd_ioctl_octets(port.fd, MACOS_TIOCMGET, mut octets)?
+    } catch { std.os.Errno { code } => fail macos_line_error(code) }
+    input_lines_of(u32_at(octets, 0))
+}

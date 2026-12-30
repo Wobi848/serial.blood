@@ -1,0 +1,224 @@
+/// What is pure in the calls of macOS, tested on every system; and ports on pseudo-terminals, on macOS only.
+namespace serial
+
+/// A request number as ioccom.h builds it.
+priv fn ioc(direction: u64, group: u8, number: u64, length: u64) -> u64 {
+    direction | (length << 16) | (group.to_u64() << 8) | number
+}
+
+priv const IOC_VOID: u64 = 0x2000_0000
+priv const IOC_OUT: u64 = 0x4000_0000
+priv const IOC_IN: u64 = 0x8000_0000
+
+test "macOS: the request numbers are those that ioccom.h builds" {
+    assert MACOS_TIOCGETA == ioc(IOC_OUT, 't', 19, 72)
+    assert MACOS_TIOCSETA == ioc(IOC_IN, 't', 20, 72)
+    assert MACOS_IOSSIOSPEED == ioc(IOC_IN, 'T', 2, 8)
+    assert MACOS_TIOCEXCL == ioc(IOC_VOID, 't', 13, 0)
+    assert MACOS_TIOCNXCL == ioc(IOC_VOID, 't', 14, 0)
+    assert MACOS_TIOCFLUSH == ioc(IOC_IN, 't', 16, 4)
+    assert MACOS_TIOCDRAIN == ioc(IOC_VOID, 't', 94, 0)
+    assert MACOS_TIOCMGET == ioc(IOC_OUT, 't', 106, 4)
+    assert MACOS_TIOCMBIC == ioc(IOC_IN, 't', 107, 4)
+    assert MACOS_TIOCMBIS == ioc(IOC_IN, 't', 108, 4)
+    assert MACOS_TIOCOUTQ == ioc(IOC_OUT, 't', 115, 4)
+    assert MACOS_FIONREAD == ioc(IOC_OUT, 'f', 127, 4)
+    assert MACOS_TIOCCBRK == ioc(IOC_VOID, 't', 122, 0)
+    assert MACOS_TIOCSBRK == ioc(IOC_VOID, 't', 123, 0)
+    assert MACOS_TIOCPTYUNLK == ioc(IOC_VOID, 't', 82, 0)
+    assert MACOS_TIOCPTYGNAME == ioc(IOC_OUT, 't', 83, 128)
+    assert MACOS_TIOCPTYGRANT == ioc(IOC_VOID, 't', 84, 0)
+}
+
+test "macOS: the errors of opening, of the first question and of the control lines" {
+    assert macos_error_of(2) == Error.NotFound
+    assert macos_error_of(6) == Error.NotFound
+    assert macos_error_of(13) == Error.Denied
+    assert macos_error_of(16) == Error.InUse
+    assert macos_error_of(35) == Error.InUse
+    assert macos_error_of(21) == Error.NotSerial
+    // EAGAIN of Linux is EDEADLK here.
+    assert macos_error_of(11) == Error.System { code: 11 }
+    assert macos_probe_error(19) == Error.NotSerial
+    assert macos_probe_error(25) == Error.NotSerial
+    assert macos_probe_error(6) == Error.NotFound
+    for code in [25i32, 22, 45, 102] { assert macos_line_error(code) == Error.Unsupported }
+    for code in [5i32, 6, 19] { assert macos_line_error(code) == Error.Disconnected }
+}
+
+test "macOS: each line has its own request and bit" {
+    assert macos_line_request(.Rts, true) == (MACOS_TIOCMBIS, [4, 0, 0, 0])
+    assert macos_line_request(.Rts, false) == (MACOS_TIOCMBIC, [4, 0, 0, 0])
+    assert macos_line_request(.Dtr, true) == (MACOS_TIOCMBIS, [2, 0, 0, 0])
+    assert macos_line_request(.Dtr, false) == (MACOS_TIOCMBIC, [2, 0, 0, 0])
+    assert macos_break_request(true) == MACOS_TIOCSBRK
+    assert macos_break_request(false) == MACOS_TIOCCBRK
+}
+
+test "macOS: the line is free after all that was written has had its time" {
+    assert macos_line_free_after(0, 100, 50) == 150
+    // Written while earlier octets are still on their way.
+    assert macos_line_free_after(150, 120, 50) == 200
+    assert macos_line_free_after(150, 500, 50) == 550
+    assert macos_line_free_after(0, 100, std.u64.MAX) == std.u64.MAX
+}
+
+test "macOS: close waits for the queue and the time on the line, but not past its limit" {
+    assert macos_close_over(0, 100, 0, 10, 1000)
+    assert !macos_close_over(1, 100, 0, 10, 1000)
+    assert !macos_close_over(0, 100, 200, 10, 1000)
+    assert !macos_close_over(0, 209, 200, 10, 1000)
+    assert macos_close_over(0, 210, 200, 10, 1000)
+    assert macos_close_over(5, 1000, 0, 10, 1000)
+    assert macos_close_over(0, 1000, std.u64.MAX, 10, 1000)
+}
+
+@target(os: "macos")
+test "macOS: what is no terminal is NotSerial, and a path that names nothing NotFound" {
+    provide { System, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs } {
+        let directory = std.r#test.TempDir.with_prefix("serial")?
+        defer directory.close()?
+        let file = directory.join("file")?
+        std.sys.write_text(file, "not a port")?
+        assert open_error("/dev/null", LINE) == .Some(Error.NotSerial)
+        assert open_error(file, LINE) == .Some(Error.NotSerial)
+        assert open_error("/dev", LINE) == .Some(Error.NotSerial)
+        assert open_error("/dev/cu.serial-blood-none", LINE) == .Some(Error.NotFound)
+        assert open_error("", LINE) == .Some(Error.NotFound)
+    }
+}
+
+@target(os: "macos")
+test "macOS: all 256 octet values pass unchanged in both directions" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = macos_make_pty()?
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        let octets = every_octet()
+        port.write(octets, SECOND)?
+        assert macos_receive_from(pty, 256, QUIET_NS)?.view_of() == octets.view_of()
+        macos_send_to(pty, octets)?
+        assert read_count(mut port, 256)?.view_of() == octets.view_of()
+        // Nothing came back: the line does not echo.
+        assert macos_receive_from(pty, 1, QUIET_NS)?.len() == 0
+        macos_hang_up(pty)
+    }
+}
+
+@target(os: "macos")
+test "macOS: read returns 0 after its time when nothing is there" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = macos_make_pty()?
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        let into = std.bytes.Bytes.new()
+        let before = std.perf.now_ns()
+        assert port.read(mut into, QUIET_NS)? == 0
+        let took = std.perf.now_ns() - before
+        assert took >= QUIET_NS && took < SECOND
+        macos_hang_up(pty)
+    }
+}
+
+@target(os: "macos")
+test "macOS: the settings reach the kernel, and a change takes them away again" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = macos_make_pty()?
+        let marked = Settings { baud: 38400, data_bits: .Seven, parity: .Even, stop_bits: .Two, flow: .RtsCts,
+            line_errors: .Marked, hang_up_on_close: true }
+        let port = open(pty.path, marked)?
+        defer port.close()
+        for settings in [marked, LINE, Settings { baud: 76800, flow: .XonXoff }] {
+            port.change(settings)?
+            let taken = macos_termios_at(pty)?
+            let wanted = macos_termios_of(settings)
+            assert u32_at(taken, MACOS_AT_IFLAG) == u32_at(wanted, MACOS_AT_IFLAG)
+            assert u32_at(taken, MACOS_AT_CFLAG) == u32_at(wanted, MACOS_AT_CFLAG)
+            assert u32_at(taken, MACOS_AT_OSPEED) == settings.baud
+            assert port.settings() == settings
+        }
+        macos_hang_up(pty)
+    }
+}
+
+@target(os: "macos")
+test "macOS: mark parity and a speed for IOSSIOSPEED are Refused on a pseudo-terminal" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = macos_make_pty()?
+        assert open_error(pty.path, Settings { baud: 9600, parity: .Mark }) == .Some(Error.Refused { setting: .Parity })
+        assert open_error(pty.path, Settings { baud: 250000 }) == .Some(Error.Refused { setting: .Speed })
+        assert open_error(pty.path, Settings { baud: 0 }) == .Some(Error.Refused { setting: .Speed })
+        assert open_error(pty.path, LINE) == .None
+        macos_hang_up(pty)
+    }
+}
+
+@target(os: "macos")
+test "macOS: a pseudo-terminal has no control lines and no RS-485 mode, and accepts a break" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = macos_make_pty()?
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        assert (try { port.set_rts(true)? }) == .Err(Error.Unsupported)
+        assert (try { port.set_dtr(false)? }) == .Err(Error.Unsupported)
+        assert (try { port.input_lines()? }) == .Err(Error.Unsupported)
+        assert (try { port.rs485()? }) == .Err(Error.Unsupported)
+        assert (try { port.set_rs485(.None)? }) == .Err(Error.Unsupported)
+        port.set_break(true)?
+        port.set_break(false)?
+        macos_hang_up(pty)
+    }
+}
+
+@target(os: "macos")
+test "macOS: waiting octets are counted in both directions, and drain returns when they are read" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = macos_make_pty()?
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        macos_send_to(pty, std.bytes.of_str("0123456789"))?
+        assert comes_to(port, 10)?
+        port.discard_input()?
+        assert port.input_waiting()? == 0
+        port.write(std.bytes.of_str("not read"), SECOND)?
+        assert port.output_waiting()? == 8
+        assert macos_receive_from(pty, 8, QUIET_NS)?.len() == 8
+        assert port.output_waiting()? == 0
+        port.drain()?
+        macos_hang_up(pty)
+    }
+}
+
+@target(os: "macos")
+test "macOS: write gives up when nobody reads, and close is quick after discard_output" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = macos_make_pty()?
+        let port = open(pty.path, LINE)?
+        let octets: [u8; 100000] = [0x55; 100000]
+        let full = try { port.write(octets, QUIET_NS)? }
+        let discarded = try { port.discard_output()? }
+        let before = std.perf.now_ns()
+        port.close()
+        assert std.perf.now_ns() - before < SECOND
+        assert full is .Err(.WriteTimeout { .. })
+        assert discarded == .Ok(())
+        macos_hang_up(pty)
+    }
+}
+
+@target(os: "macos")
+test "macOS: the other end closing gives Disconnected, and a port closed here can be opened again" {
+    provide { System, std.sys.Poll.Live } {
+        let pty = macos_make_pty()?
+        for _ in 0..20 {
+            let port = open(pty.path, LINE)?
+            port.close()
+        }
+        let port = open(pty.path, LINE)?
+        defer port.close()
+        macos_hang_up(pty)
+        let into = std.bytes.Bytes.new()
+        assert (try { port.read(mut into, SECOND)? }) == .Err(Error.Disconnected)
+        assert (try { port.write(std.bytes.of_str("gone"), SECOND)? }) == .Err(Error.Disconnected)
+    }
+}

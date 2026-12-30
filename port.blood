@@ -1,5 +1,6 @@
-/// An open serial port: on Linux, and on Windows, where it was run with a CH343 and a CH340, both with the drivers of
-/// WCH.
+/// An open serial port: on Linux, on Windows, where it was run with a CH343 and a CH340, both with the drivers of
+/// WCH, and on macOS 15 and newer on Apple silicon, NOT TRIED ON ADAPTERS. What is said of macOS comes from Apple's
+/// sources (xnu and IOSerialFamily) unless it says otherwise.
 namespace serial
 
 /// The calls of the operating system, declared in Blood. Provide it once around the code that uses ports:
@@ -20,6 +21,19 @@ pub shareable extern service System {
     priv fn ioctl_octets(fd: i32, request: u64, ...@ptr mut argument: [u8]) -> i32 fails { std.os.Errno } = "ioctl";
     @target(os: "linux")
     priv fn ioctl_number(fd: i32, request: u64, ...number: u64) -> i32 fails { std.os.Errno } = "ioctl";
+    // macOS has no `flock` here: it refuses a device. `ioctl` and `open` are variadic, which matters on arm64.
+    @target(os: "macos")
+    priv fn bsd_open(path: std.ffi.CStr, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "open";
+    @target(os: "macos")
+    priv fn bsd_read(fd: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "read";
+    @target(os: "macos")
+    priv fn bsd_write(fd: i32, octets: [u8]) -> i64 fails { std.os.Errno } = "write";
+    @target(os: "macos")
+    priv fn bsd_close(fd: i32) -> i32 = "close";
+    @target(os: "macos")
+    priv fn bsd_ioctl_octets(fd: i32, request: u64, ...@ptr mut argument: [u8]) -> i32 fails { std.os.Errno } = "ioctl";
+    @target(os: "macos")
+    priv fn bsd_ioctl_number(fd: i32, request: u64, ...number: u64) -> i32 fails { std.os.Errno } = "ioctl";
     @target(os: "windows")
     priv fn create_file(@ptr path: [u16], access: u32, share: u32, security: u64, creation: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
     @target(os: "windows")
@@ -89,7 +103,7 @@ pub shareable extern service System {
 
 /// An open port, held by one owner until `close`.
 pub linear struct Port {
-    /// The descriptor of Linux.
+    /// The descriptor of Linux and macOS.
     priv fd: i32
     /// For the `HANDLE` of Windows; 0 on Linux.
     priv handle: u64
@@ -98,7 +112,7 @@ pub linear struct Port {
     priv released: Released
     /// What `SetCommTimeouts` was last given on Windows; zeros on Linux.
     priv timeouts: [u32; 5]
-    /// The queues that Linux waits on, at `READABLE` and `WRITABLE`. Windows has none.
+    /// The queues that Linux and macOS wait on, at `READABLE` and `WRITABLE`. Windows has none.
     priv queues: Vec<std.sys.Poller>
     /// On Windows the box of `std.hot` for a request that has to be kept; 0 on Linux.
     priv spare: u64
@@ -106,6 +120,8 @@ pub linear struct Port {
     priv parked: bool
     /// The octets that the driver of Windows counted as waiting right after `discard_output`: they are not there, and
     /// `output_waiting` and `close` take them off its count. 0 on Linux.
+    /// On macOS it is instead the point on the monotonic clock at which what was written has had its time on the line,
+    /// 0 when nothing is to be waited for.
     priv stale: std.sync.Atomic<u64>
 }
 
@@ -118,8 +134,20 @@ pub linear struct Port {
 /// `XonLim` 2048 and `XoffLim` 512 are asked for, which were not tried: a driver that cannot do them would show in this
 /// way. On Windows `open` also sets room aside to keep a request that a driver does not give up (see `read`); without
 /// it, it gives `System` with code 8.
+///
+/// On macOS (NOT TRIED ON ADAPTERS) `path` is a callout device such as `/dev/cu.usbserial-0001`; `/dev/tty.*` is
+/// taken too, and `close` of it without a carrier lowers DTR and RTS. `Mark` and `Space` parity are `Refused`. A
+/// speed that termios does not name is set with `IOSSIOSPEED`. The port is taken with TIOCEXCL, and there is no
+/// other lock: macOS refuses `flock` on a device. By the kernel's code a second open of a serial port gives EBUSY
+/// (`InUse`); root may open it all the same, but TIOCEXCL then answers EBUSY, so it is `InUse` for root too when both
+/// use the same name. A program that opened the port before without TIOCEXCL is not noticed. A pseudo-terminal is
+/// different: by the code only root is kept out of one.
 pub fn open(path: str, settings: Settings) -> Port needs { System, std.sys.Poll } fails { Error } {
-    if std.os.target() is .Windows { windows_open(path, settings)? } else { linux_open(path, settings)? }
+    match std.os.target() {
+        .Windows => windows_open(path, settings)?,
+        .MacOs => macos_open(path, settings)?,
+        _ => linux_open(path, settings)?,
+    }
 }
 
 /// The settings the port was opened with or last changed to.
@@ -127,7 +155,11 @@ pub fn Port.settings(port: Port) -> Settings { port.settings }
 
 /// Changes the settings of the open port. After an error the port may have some of the new settings: set it again.
 pub fn Port.change(mut port: Port, settings: Settings) needs { System } fails { Error } {
-    if std.os.target() is .Windows { windows_change(mut port, settings)? } else { linux_change(mut port, settings)? }
+    match std.os.target() {
+        .Windows => windows_change(mut port, settings)?,
+        .MacOs => macos_change(mut port, settings)?,
+        _ => linux_change(mut port, settings)?,
+    }
     port.settings = settings
 }
 
@@ -139,10 +171,10 @@ pub fn Port.change(mut port: Port, settings: Settings) needs { System } fails { 
 /// this port that would ask Windows for something. Close the port and open it again.
 pub fn Port.read(mut port: Port, mut into: std.bytes.Bytes, timeout_ns: u64) -> u64 needs { System, std.sys.Poll } fails { Error } {
     let deadline = deadline_after(timeout_ns)
-    if std.os.target() is .Windows {
-        windows_read_before(mut port, mut into, deadline)?
-    } else {
-        linux_read_before(mut port, mut into, deadline)?
+    match std.os.target() {
+        .Windows => windows_read_before(mut port, mut into, deadline)?,
+        .MacOs => macos_read_before(mut port, mut into, deadline)?,
+        _ => linux_read_before(mut port, mut into, deadline)?,
     }
 }
 
@@ -187,10 +219,10 @@ pub fn Port.write(mut port: Port, octets: [u8], timeout_ns: u64) needs { System,
     while written < octets.len {
         // Read before the write: after the deadline the port is tried once more.
         let expired = std.perf.now_ns() >= deadline
-        let taken = if std.os.target() is .Windows {
-            windows_write_now(mut port, octets[written..octets.len], deadline)?
-        } else {
-            Written { count: linux_write_now(mut port, octets[written..octets.len])?, gave_up: false }
+        let taken = match std.os.target() {
+            .Windows => windows_write_now(mut port, octets[written..octets.len], deadline)?,
+            .MacOs => Written { count: macos_write_now(mut port, octets[written..octets.len])?, gave_up: false },
+            _ => Written { count: linux_write_now(mut port, octets[written..octets.len])?, gave_up: false },
         }
         match after_write(written, taken, expired) {
             .Took(total) => {
@@ -199,10 +231,10 @@ pub fn Port.write(mut port: Port, octets: [u8], timeout_ns: u64) needs { System,
             }
             .TimedOut(total) => { fail Error.WriteTimeout { written: total } }
             .NoRoom => {
-                if std.os.target() is .Windows {
-                    windows_wait_room(mut port, deadline)
-                } else {
-                    linux_wait_room(mut port, deadline)?
+                match std.os.target() {
+                    .Windows => windows_wait_room(mut port, deadline),
+                    .MacOs => macos_wait_room(mut port, deadline)?,
+                    _ => linux_wait_room(mut port, deadline)?,
                 }
             }
         }
@@ -244,13 +276,24 @@ priv fn after_write(written: u64, taken: Written, expired: bool) -> AfterWrite {
 /// silence has to add time of its own. On Windows this is `FlushFileBuffers`: with WCH's drivers it came back 36 ms
 /// before the computed 1000 ms at 9600 baud. Whether it returns while the driver still counts octets of a `write` that
 /// was called off (see `write`) was not tried.
+/// On macOS (NOT TRIED ON ADAPTERS) it is TIOCDRAIN: it waits until the terminal's queue is empty and the driver says
+/// it is not sending any more, without a time limit. So on a line stopped by flow control it can wait forever. A
+/// pseudo-terminal waits until the other end has read everything.
 pub fn Port.drain(mut port: Port) needs { System } fails { Error } {
-    if std.os.target() is .Windows { windows_drain(mut port)? } else { linux_drain(mut port)? }
+    match std.os.target() {
+        .Windows => windows_drain(mut port)?,
+        .MacOs => macos_drain(mut port)?,
+        _ => linux_drain(mut port)?,
+    }
 }
 
 /// Throws away what arrived and was not read.
 pub fn Port.discard_input(mut port: Port) needs { System } fails { Error } {
-    if std.os.target() is .Windows { windows_discard_input(mut port)? } else { linux_discard_input(mut port)? }
+    match std.os.target() {
+        .Windows => windows_discard_input(mut port)?,
+        .MacOs => macos_discard_input(mut port)?,
+        _ => linux_discard_input(mut port)?,
+    }
 }
 
 /// Throws away what was written and the driver has not sent, for a program that has to `close` at once. What the
@@ -259,8 +302,14 @@ pub fn Port.discard_input(mut port: Port) needs { System } fails { Error } {
 /// On Windows what the driver still counts right afterwards is taken as not there: see `close`. With WCH's drivers
 /// (CH343 and CH340) and 200 octets held by XOFF it took under 0.1 ms, and `output_waiting` was 0 right afterwards
 /// and 100 ms later.
+/// On macOS (NOT TRIED ON ADAPTERS) it is TIOCFLUSH: the kernel empties its queue and asks the driver to empty its
+/// own, without saying whether it did.
 pub fn Port.discard_output(mut port: Port) needs { System } fails { Error } {
-    if std.os.target() is .Windows { windows_discard_output(mut port)? } else { linux_discard_output(mut port)? }
+    match std.os.target() {
+        .Windows => windows_discard_output(mut port)?,
+        .MacOs => macos_discard_output(mut port)?,
+        _ => linux_discard_output(mut port)?,
+    }
 }
 
 /// Closes the port and lets other programs have it. Its settings stay; with `Settings.hang_up_on_close` the driver
@@ -284,6 +333,17 @@ pub fn Port.discard_output(mut port: Port) needs { System } fails { Error } {
 /// A port whose driver did not give a request up (see `read`) is only closed, with no flush and no waiting of this
 /// library. It is not known whether `CloseHandle` then returns, whether the port becomes free, or whether the program
 /// can end while the request is still there.
+/// On macOS (NOT TRIED ON ADAPTERS) the kernel does not wait when a port opened without blocking is closed, so this
+/// library does, for up to 30 s: until the terminal's queue is empty and what was written has had its time on the
+/// line at the speed set, plus that of 128 octets (at most half a second). What is left then is thrown away. What the
+/// driver holds cannot be asked without the risk of waiting for ever, so it is only given that time: after flow
+/// control has stopped the line, or with an adapter slower than its speed, the last octets can be lost without a
+/// word. `drain` first where that matters and the line cannot be stopped. On a pseudo-terminal whose other end does
+/// not read, it takes the 30 s.
 pub fn Port.close(move port: Port) needs { System, std.sys.Poll } {
-    if std.os.target() is .Windows { windows_close(move port) } else { linux_close(move port) }
+    match std.os.target() {
+        .Windows => windows_close(move port),
+        .MacOs => macos_close(move port),
+        _ => linux_close(move port),
+    }
 }

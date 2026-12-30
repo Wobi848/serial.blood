@@ -41,9 +41,13 @@ pub struct Rs485 {
 /// says nothing about it, so turn it off before `close` where that matters. While it is on, the serial core does not
 /// pass `set_rts` and `set_dtr` on to the driver.
 ///
-/// On Windows this and `rs485` give `Unsupported`.
+/// On Windows and macOS this and `rs485` give `Unsupported`.
 pub fn Port.set_rs485(mut port: Port, mode: Option<Rs485>) needs { System } fails { Error } {
-    if std.os.target() is .Windows { windows_set_rs485(mut port, mode)? } else { linux_set_rs485(mut port, mode)? }
+    match std.os.target() {
+        .Windows => windows_set_rs485(mut port, mode)?,
+        .MacOs => macos_set_rs485(mut port, mode)?,
+        _ => linux_set_rs485(mut port, mode)?,
+    }
 }
 
 /// The mode the driver reports; `.None` when it is off.
@@ -51,5 +55,9 @@ pub fn Port.set_rs485(mut port: Port, mode: Option<Rs485>) needs { System } fail
 /// A driver without the mode gives `Unsupported` or, with Linux's serial core, `.None`: only `set_rs485` tells then.
 /// A driver outside the serial core may give `System` with EINVAL.
 pub fn Port.rs485(port: Port) -> Option<Rs485> needs { System } fails { Error } {
-    if std.os.target() is .Windows { windows_rs485(port)? } else { linux_rs485(port)? }
+    match std.os.target() {
+        .Windows => windows_rs485(port)?,
+        .MacOs => macos_rs485(port)?,
+        _ => linux_rs485(port)?,
+    }
 }

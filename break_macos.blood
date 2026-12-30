@@ -1,0 +1,25 @@
+/// A break as macOS sends it. NOT TRIED ON ADAPTERS.
+///
+/// Requests after xnu's bsd/sys/ttycom.h; IOSerialBSDClient.cpp hands a break to the driver and ignores its answer.
+namespace serial
+
+/// `_IO('t', 123)`.
+priv const MACOS_TIOCSBRK: u64 = 0x2000_747b
+/// `_IO('t', 122)`.
+priv const MACOS_TIOCCBRK: u64 = 0x2000_747a
+
+/// The request that starts (`on`) or ends a break.
+priv fn macos_break_request(on: bool) -> u64 {
+    if on { MACOS_TIOCSBRK } else { MACOS_TIOCCBRK }
+}
+
+priv fn macos_set_break(mut port: Port, on: bool) needs { System } fails { Error } {
+    // TIOCSBRK does not wait for the output, unlike Linux's: wait first, so that a break starts after what was written.
+    if on { macos_drain(mut port)? }
+    loop {
+        try {
+            let _ = System.bsd_ioctl_number(port.fd, macos_break_request(on), 0)?
+            return
+        } catch { std.os.Errno { code } => if code != EINTR { fail macos_line_error(code) } }
+    }
+}

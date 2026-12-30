@@ -1,0 +1,25 @@
+/// The waiting octets as macOS counts them. NOT TRIED ON ADAPTERS.
+///
+/// Requests after xnu's bsd/sys/filio.h and ttycom.h; what they count after tty.c.
+namespace serial
+
+/// `_IOR('f', 127, int)`.
+priv const MACOS_FIONREAD: u64 = 0x4004_667f
+/// `_IOR('t', 115, int)`.
+priv const MACOS_TIOCOUTQ: u64 = 0x4004_7473
+
+priv fn macos_waiting(fd: i32, request: u64) -> u64 needs { System } fails { Error } {
+    let octets: [u8; 4] = [0; 4]
+    try {
+        let _ = System.bsd_ioctl_octets(fd, request, mut octets)?
+    } catch { std.os.Errno { code } => fail macos_line_error(code) }
+    waiting_of(octets)
+}
+
+priv fn macos_input_waiting(port: Port) -> u64 needs { System } fails { Error } {
+    macos_waiting(port.fd, MACOS_FIONREAD)?
+}
+
+priv fn macos_output_waiting(port: Port) -> u64 needs { System } fails { Error } {
+    macos_waiting(port.fd, MACOS_TIOCOUTQ)?
+}

@@ -29,10 +29,10 @@ priv enum Line {
 /// control, RTS is asked to be as this function last set it, and asserted if it never did. On Linux this library does
 /// not touch RTS then: what it is is up to the driver.
 pub fn Port.set_rts(mut port: Port, on: bool) needs { System } fails { Error } {
-    if std.os.target() is .Windows {
-        windows_set_line(mut port, .Rts, on)?
-    } else {
-        linux_set_line(mut port, .Rts, on)?
+    match std.os.target() {
+        .Windows => windows_set_line(mut port, .Rts, on)?,
+        .MacOs => macos_set_line(mut port, .Rts, on)?,
+        _ => linux_set_line(mut port, .Rts, on)?,
     }
 }
 
@@ -49,15 +49,22 @@ pub fn Port.set_rts(mut port: Port, on: bool) needs { System } fails { Error } {
 /// what a driver does with that was not tried. What `close` does to the lines is not known. A CH343 and a CH340 with
 /// WCH's drivers accepted `set_rts` and `set_dtr` there; nothing was wired to the pins, so their effect was not seen.
 /// `input_lines` was not tried there.
+///
+/// On macOS (NOT TRIED ON ADAPTERS) what a driver does with DTR and RTS at open and close is not known.
 pub fn Port.set_dtr(mut port: Port, on: bool) needs { System } fails { Error } {
-    if std.os.target() is .Windows {
-        windows_set_line(mut port, .Dtr, on)?
-    } else {
-        linux_set_line(mut port, .Dtr, on)?
+    match std.os.target() {
+        .Windows => windows_set_line(mut port, .Dtr, on)?,
+        .MacOs => macos_set_line(mut port, .Dtr, on)?,
+        _ => linux_set_line(mut port, .Dtr, on)?,
     }
 }
 
-/// Reads CTS, DSR, DCD and RI.
+/// Reads CTS, DSR, DCD and RI. On macOS (NOT TRIED ON ADAPTERS) a pseudo-terminal gives `Unsupported`, for this and
+/// for `set_rts` and `set_dtr`.
 pub fn Port.input_lines(port: Port) -> InputLines needs { System } fails { Error } {
-    if std.os.target() is .Windows { windows_input_lines(port)? } else { linux_input_lines(port)? }
+    match std.os.target() {
+        .Windows => windows_input_lines(port)?,
+        .MacOs => macos_input_lines(port)?,
+        _ => linux_input_lines(port)?,
+    }
 }

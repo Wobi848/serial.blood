@@ -1,0 +1,6 @@
+/// macOS has no RS-485 mode: ttycom.h and ioss.h name no request for one.
+namespace serial
+
+priv fn macos_set_rs485(mut port: Port, mode: Option<Rs485>) fails { Error } { fail Error.Unsupported }
+
+priv fn macos_rs485(port: Port) -> Option<Rs485> fails { Error } { fail Error.Unsupported }

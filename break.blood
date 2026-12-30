@@ -15,6 +15,13 @@ namespace serial
 ///
 /// On Windows the output is flushed before the break starts, as `drain` does. With a CH343 and a CH340 and WCH's
 /// drivers a break arrived at the other end as one octet 0, and the message after it was right.
+///
+/// On macOS (NOT TRIED ON ADAPTERS) the library waits as `drain` does before the break starts. The kernel does not
+/// report whether the driver could send it.
 pub fn Port.set_break(mut port: Port, on: bool) needs { System } fails { Error } {
-    if std.os.target() is .Windows { windows_set_break(mut port, on)? } else { linux_set_break(mut port, on)? }
+    match std.os.target() {
+        .Windows => windows_set_break(mut port, on)?,
+        .MacOs => macos_set_break(mut port, on)?,
+        _ => linux_set_break(mut port, on)?,
+    }
 }
