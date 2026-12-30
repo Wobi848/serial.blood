@@ -1,8 +1,9 @@
+<div align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg"><img src="assets/banner-light.svg" alt="serial.blood" width="720"></picture></div>
+
 # serial.blood
 
 Serial ports for [Blood](https://github.com/anomalyco/blood), in Blood alone: no `stty` or other program, no C code.
 The speed is a number, so 76800 or 250000 baud work if the adapter can make them.
-
 **State: pre-alpha, Linux and Windows, built with Blood 0.0.26.** Tested on x86-64 with WCH CH343 and CH340 RS-485
 adapters up to 115200 baud. Not tested: arm64, other adapters and drivers (FTDI, CP210x), faster speeds, a long line,
 RS-485 mode, control lines on wires. What is new: [CHANGELOG.md](CHANGELOG.md).
@@ -104,8 +105,7 @@ fn advice(error: serial.Error) -> str {
 
 - **Denied** (Linux): `sudo usermod -aG dialout "$USER"` (`uucp` on some distributions), then log in again.
 - **InUse** (Linux): a program with neither a lock nor `TIOCEXCL` is not noticed if it came first; root is not kept out.
-- **Unsupported** is not certain: some drivers accept a call and do nothing. **Refused:** settings are read back, speed ±2 %.
-  After a failed `change` or `set_rs485` set them again.
+- **Unsupported** is not certain: some drivers accept a call and do nothing. **Refused:** settings are read back, speed ±2 %. After a failed `change` or `set_rs485` set them again.
 
 ## Limits
 
