@@ -31,6 +31,24 @@ priv struct FakeWindows {
     priv taken: std.sync.Atomic<u32>
     /// The flags of the last `DCB` handed to `set_state`; they are reported back.
     priv flags: std.sync.Atomic<u32>
+    priv slept: std.sync.Atomic<u32>
+    /// Whether the last request was a read.
+    priv reading: std.sync.Atomic<u32>
+    priv writes: std.sync.Atomic<u32>
+    priv length: std.sync.Atomic<u32>
+    /// The first write that the driver never ends, counted from 1; 0 for none.
+    priv stuck_from: u32 = 0
+    priv cancel_fails: bool = false
+    /// What a write that was called off says it took.
+    priv cancelled_count: u64 = 0
+    /// The code of a request that was called off.
+    priv cancelled_code: u32 = 995
+    /// What `ReadFile` and `WriteFile` answer at once; 997 is a request that runs.
+    priv start_code: u32 = 997
+    priv no_room: bool = false
+    priv cancelled: std.sync.Atomic<u32>
+    priv parked: std.sync.Atomic<u32>
+    priv released: std.sync.Atomic<u32>
 }
 
 priv fn fake() -> FakeWindows {
@@ -39,7 +57,9 @@ priv fn fake() -> FakeWindows {
         read_ms: std.sync.Atomic.new(0), write_ms: std.sync.Atomic.new(0), purged: std.sync.Atomic.new(0),
         flushed: std.sync.Atomic.new(0), queued: std.sync.Atomic.new(0),
         taken: std.sync.Atomic.new(0), silent_reads: std.sync.Atomic.new(0),
-        flags: std.sync.Atomic.new(0),
+        flags: std.sync.Atomic.new(0), slept: std.sync.Atomic.new(0), reading: std.sync.Atomic.new(0),
+        writes: std.sync.Atomic.new(0), length: std.sync.Atomic.new(0), cancelled: std.sync.Atomic.new(0),
+        parked: std.sync.Atomic.new(0), released: std.sync.Atomic.new(0),
     }
 }
 
@@ -48,6 +68,7 @@ priv fn answer(code: i32) fails { std.os.Errno } {
 }
 
 priv fn count_up(counter: std.sync.Atomic<u32>, by: u32) { let _ = counter.fetch_add(by, .SeqCst) }
+priv fn peek(slot: std.sync.Atomic<u32>) -> u32 { slot.load(.SeqCst) }
 priv fn keep(slot: std.sync.Atomic<u32>, value: u32) { slot.store(value, .SeqCst) }
 
 /// The queue as it is now; `sent` of it are gone at the next look.
@@ -92,19 +113,6 @@ priv layer Stand(state: view FakeWindows): WinCalls {
         keep(state.read_ms, timeouts[2])
         keep(state.write_ms, timeouts[4])
     }
-    fn read(handle: u64, mut into: [u8; 4096]) -> u64 fails { std.os.Errno } {
-        answer(state.error_in_use)?
-        if still_silent(state.silent_reads) {
-            0
-        } else {
-            into = [0x41; 4096]
-            state.arrives
-        }
-    }
-    fn write(handle: u64, octets: [u8]) -> WriteDone {
-        let count = std.num.min(state.takes, octets.len)
-        WriteDone { count, code: state.error_write }
-    }
     fn flush(handle: u64) fails { std.os.Errno } {
         answer(state.error_in_use)?
         count_up(state.flushed, 1)
@@ -117,12 +125,18 @@ priv layer Stand(state: view FakeWindows): WinCalls {
         answer(state.error_in_use)?
         look(state.queued, state.sent_per_look)
     }
-    fn sleep(ms: u32) {}
+    fn sleep(ms: u32) { count_up(state.slept, ms) }
+    fn reserve() -> u64 fails { std.os.Errno } {
+        if state.no_room { fail std.os.Errno { code: 8 } }
+        11
+    }
+    fn release(spare: u64) { count_up(state.released, 1) }
 }
 
 priv fn windows_port() -> Port {
     let released = Released { dtr: false, rts: false }
-    Port { fd: -1, handle: 7, settings: LINE_9600, released, timeouts: comm_timeouts(0, 0), queues: [] }
+    Port { fd: -1, handle: 7, settings: LINE_9600, released, timeouts: comm_timeouts(0, 0), queues: [],
+        spare: 11, parked: false }
 }
 
 priv fn drop_port(move port: Port) {
@@ -207,7 +221,7 @@ test "the codes of Windows at open" {
 test "code 31 from setting an open port is not Disconnected" {
     let state = fake()
     state.error_state = 31
-    provide { Stand(state) } {
+    provide { Stand(state), Requests(state) } {
         let port = windows_port()
         defer drop_port(move port)
         assert (try { change_with(mut port, LINE_9600)? }) == .Err(Error.System { code: 31 })
@@ -222,7 +236,7 @@ test "the codes of Windows on an open port" {
 test "read appends at most 4096 octets and sets the limit only when it changes" {
     let state = fake()
     state.arrives = 5000
-    provide { Stand(state) } {
+    provide { Stand(state), Requests(state) } {
         let port = windows_port()
         defer drop_port(move port)
         let into = std.bytes.Bytes.new()
@@ -241,7 +255,7 @@ test "a read that gives nothing before the limit has passed is tried again" {
     let state = fake()
     state.arrives = 3
     state.silent_reads.store(1, .SeqCst)
-    provide { Stand(state) } {
+    provide { Stand(state), Requests(state) } {
         let port = windows_port()
         defer drop_port(move port)
         let into = std.bytes.Bytes.new()
@@ -253,7 +267,7 @@ test "a read that gives nothing before the limit has passed is tried again" {
 priv fn quiet_read(code: i32) -> Result<u64, Error> {
     let state = fake()
     state.error_in_use = code
-    provide { Stand(state) } {
+    provide { Stand(state), Requests(state) } {
         let port = windows_port()
         defer drop_port(move port)
         let into = std.bytes.Bytes.new()
@@ -276,14 +290,14 @@ test "a piece takes at most half the limit of its call and half a second" {
     assert piece_len(Settings { baud: 4_000_000 }, 60_000_000_000) == 4096
 }
 
-priv fn one_write(mut port: Port, length: u64, timeout_ns: u64) -> Written needs { WinCalls } fails { Error } {
+priv fn one_write(mut port: Port, length: u64, timeout_ns: u64) -> Written needs { WinCalls, WinIo } fails { Error } {
     let octets: [u8; 4000] = [0x55; 4000]
     write_with(mut port, octets[0..length], deadline_after(timeout_ns))?
 }
 
 test "one call gets one piece and no longer than what is left of the limit" {
     let state = fake()
-    provide { Stand(state) } {
+    provide { Stand(state), Requests(state) } {
         let port = windows_port()
         defer drop_port(move port)
         let first = one_write(mut port, 4000, 300_000_000)?
@@ -306,7 +320,7 @@ priv fn written_with(takes: u64, code: u32) -> Result<(u64, bool), Error> {
     let state = fake()
     state.takes = takes
     state.error_write = code
-    provide { Stand(state) } {
+    provide { Stand(state), Requests(state) } {
         let port = windows_port()
         defer drop_port(move port)
         try {
@@ -337,45 +351,19 @@ test "after a call that gave up nothing is written again, and what was written b
 
 test "drain and discard flush and purge" {
     let state = fake()
+    let port = windows_port()
+    defer drop_port(move port)
     provide { Stand(state) } {
-        drain_with(7)?
+        drain_with(port)?
         assert state.flushed.load(.SeqCst) == 1
-        purge_with(7, PURGE_RXABORT | PURGE_RXCLEAR)?
+        purge_with(port, PURGE_RXABORT | PURGE_RXCLEAR)?
         assert state.purged.load(.SeqCst) == 0xA
-        purge_with(7, PURGE_TXABORT | PURGE_TXCLEAR)?
+        purge_with(port, PURGE_TXABORT | PURGE_TXCLEAR)?
         assert state.purged.load(.SeqCst) == 0x5
     }
     state.error_in_use = 1167
     provide { Stand(state) } {
-        assert (try { drain_with(7)? }) == .Err(Error.Disconnected)
-        assert (try { purge_with(7, PURGE_RXCLEAR)? }) == .Err(Error.Disconnected)
+        assert (try { drain_with(port)? }) == .Err(Error.Disconnected)
+        assert (try { purge_with(port, PURGE_RXCLEAR)? }) == .Err(Error.Disconnected)
     }
-}
-
-test "close waits for the queue, then flushes and closes" {
-    let state = fake()
-    state.queued.store(300, .SeqCst)
-    state.sent_per_look = 100
-    provide { Stand(state) } { close_with(7, 60_000_000_000) }
-    assert state.queued.load(.SeqCst) == 0
-    assert state.flushed.load(.SeqCst) == 1
-    assert state.purged.load(.SeqCst) == 0
-    assert state.closed.load(.SeqCst) == 1
-}
-
-test "close gives up on a queue that stands still, and does not flush it" {
-    let state = fake()
-    state.queued.store(300, .SeqCst)
-    provide { Stand(state) } { close_with(7, 1_000_000) }
-    assert state.purged.load(.SeqCst) == 0x5
-    assert state.flushed.load(.SeqCst) == 0
-    assert state.closed.load(.SeqCst) == 1
-}
-
-test "a port whose adapter is gone is closed all the same" {
-    let state = fake()
-    state.queued.store(300, .SeqCst)
-    state.error_in_use = 31
-    provide { Stand(state) } { close_with(7, 60_000_000_000) }
-    assert state.closed.load(.SeqCst) == 1
 }

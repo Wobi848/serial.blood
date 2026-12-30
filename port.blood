@@ -27,9 +27,17 @@ pub shareable extern service System {
     @target(os: "windows")
     priv fn last_error() -> u32 = "GetLastError";
     @target(os: "windows")
-    priv fn read_file(handle: u64, @ptr mut into: [u8], length: u32, mut done: u32, overlapped: u64) -> i32 = "ReadFile";
+    priv fn read_file(handle: u64, @ptr mut into: [u8], length: u32, @ptr done: Option<[u32]>, @ptr mut overlapped: [u64]) -> i32 = "ReadFile";
     @target(os: "windows")
-    priv fn write_file(handle: u64, @ptr octets: [u8], length: u32, mut done: u32, overlapped: u64) -> i32 = "WriteFile";
+    priv fn write_file(handle: u64, @ptr octets: [u8], length: u32, @ptr done: Option<[u32]>, @ptr mut overlapped: [u64]) -> i32 = "WriteFile";
+    @target(os: "windows")
+    priv fn create_event(@ptr security: Option<[u8]>, manual_reset: i32, initial: i32, @ptr name: Option<[u16]>) -> u64 = "CreateEventW";
+    @target(os: "windows")
+    priv fn wait_for_single_object(handle: u64, ms: u32) -> u32 = "WaitForSingleObject";
+    @target(os: "windows")
+    priv fn get_overlapped_result(handle: u64, @ptr mut overlapped: [u64], mut done: u32, wait: i32) -> i32 = "GetOverlappedResult";
+    @target(os: "windows")
+    priv fn cancel_io(handle: u64, @ptr mut overlapped: [u64]) -> i32 = "CancelIoEx";
     @target(os: "windows")
     priv fn flush_file_buffers(handle: u64) -> i32 = "FlushFileBuffers";
     @target(os: "windows")
@@ -92,6 +100,10 @@ pub linear struct Port {
     priv timeouts: [u32; 5]
     /// The queues that Linux waits on, at `READABLE` and `WRITABLE`. Windows has none.
     priv queues: Vec<std.sys.Poller>
+    /// On Windows the box of `std.hot` for a request that has to be kept; 0 on Linux.
+    priv spare: u64
+    /// A request on Windows was not given up by the driver: the port is not used any more.
+    priv parked: bool
 }
 
 /// Opens the port at `path` (such as `/dev/ttyUSB0`) for this program alone and sets it. What arrived before is
@@ -101,7 +113,8 @@ pub linear struct Port {
 /// `Marked` and `hang_up_on_close` are `Refused`. A driver that refuses the settings as a whole gives `System` with
 /// code 87 (or, as is said of some, 31), which does not say which one it did not like. With flow control the limits
 /// `XonLim` 2048 and `XoffLim` 512 are asked for, which were not tried: a driver that cannot do them would show in this
-/// way.
+/// way. On Windows `open` also sets room aside to keep a request that a driver does not give up (see `read`); without
+/// it, it gives `System` with code 8.
 pub fn open(path: str, settings: Settings) -> Port needs { System, std.sys.Poll } fails { Error } {
     if std.os.target() is .Windows { windows_open(path, settings)? } else { linux_open(path, settings)? }
 }
@@ -117,7 +130,10 @@ pub fn Port.change(mut port: Port, settings: Settings) needs { System } fails { 
 
 /// Appends what arrived to `into`, at most 4096 octets, and returns how many; waits up to `timeout_ns` for the first
 /// one and returns 0 when none came. A message may arrive in several pieces.
-/// On Windows it is not known whether a read notices that the adapter was unplugged.
+/// On Windows it is not known whether a read notices that the adapter was unplugged. A read whose driver does not end it
+/// is called off after the limit and can pass it by up to about 0.6 s. When the driver does not give it up at all, its
+/// memory is kept for as long as the program runs and the read fails with `Disconnected`; so does every later call on
+/// this port that would ask Windows for something. Close the port and open it again.
 pub fn Port.read(mut port: Port, mut into: std.bytes.Bytes, timeout_ns: u64) -> u64 needs { System, std.sys.Poll } fails { Error } {
     let deadline = deadline_after(timeout_ns)
     if std.os.target() is .Windows {
@@ -136,14 +152,21 @@ priv fn deadline_after(timeout_ns: u64) -> u64 {
 /// Hands all of `octets` to the port; fails with `WriteTimeout` when it takes nothing for `timeout_ns`. The octets
 /// may still be on their way when this returns: see `drain`.
 ///
-/// On Windows the octets go out in pieces, one call each that cannot be cut short. With a CH343 and a CH340 and WCH's
-/// drivers the time on the line was within 6 ms of the computed one from 9600 baud up, so the pieces leave no gaps
-/// that add up to more; 10000 octets at 38400 baud: `write` came back after 2584.5 ms of 2604.2 computed.
-/// A call comes back only when nearly all of its piece has been sent (measured in a trial before this library: 480
-/// octets, 500 ms on the line, back after 430 ms), on Linux at once: a `timeout_ns` shorter than the time a piece
-/// (at least 16 octets) takes fails there. With `usbser` the limit counts per piece: a stop by the other end within a piece that lasts longer than what
-/// is left ends in `WriteTimeout`. Its `written` can then be too small: 0 and error 121 although 288 had gone out
-/// (measured in that trial), so do not write the rest again as if it had not. A CH340 reported the 288; with a driver like it
+/// On Windows the octets go out in pieces, one overlapped request each. A driver that does not end a request by its
+/// own time limit, as WCH's did on a line stopped by XOFF, has it called off about 100 ms after the limit (up to half
+/// a second more when it is slow to give it up). Then `WriteTimeout` follows and nothing is written again, also when
+/// the line has started again meanwhile: `written` can be too small, not too large as far as the driver's own count
+/// is right. A driver that does not give the request up at all keeps its memory, and may still send those octets
+/// later; this `write` still gives `WriteTimeout`, and every later call on the port that would ask Windows for something
+/// gives `Disconnected`: close it and open it again. None of this was run on Windows.
+/// Measured with the synchronous calls of 0.3.0: with a CH343 and a CH340 and WCH's drivers the time on the line was
+/// within 6 ms of the computed one from 9600 baud up, so the pieces leave no gaps that add up to more; 10000 octets at
+/// 38400 baud: `write` came back after 2584.5 ms of 2604.2 computed. A call came back only when nearly all of its
+/// piece had been sent (a trial before this library: 480 octets, 500 ms on the line, back after 430 ms), on Linux at
+/// once: a `timeout_ns` shorter than the time a piece (at least 16 octets) takes fails there. With `usbser` the limit
+/// counts per piece: a stop by the other end within a piece that lasts longer than what is left ends in
+/// `WriteTimeout`. Its `written` can then be too small: 0 and error 121 although 288 had gone out (measured in that
+/// trial), so do not write the rest again as if it had not. A CH340 reported the 288; with a driver like it
 /// `WriteTimeout` can take up to twice `timeout_ns` after the line stopped.
 pub fn Port.write(mut port: Port, octets: [u8], timeout_ns: u64) needs { System, std.sys.Poll } fails { Error } {
     let written: u64 = 0
@@ -206,7 +229,7 @@ priv fn after_write(written: u64, taken: Written, expired: bool) -> AfterWrite {
 /// `set_break(true)` waits in the same way. It can return before the last of the octets have left the adapter (about
 /// 70 ms early at 9600 baud with a CH343 or CH340): a protocol that switches the direction of the line or measures a
 /// silence has to add time of its own. On Windows this is `FlushFileBuffers`: with WCH's drivers it came back 36 ms
-/// before the computed 1000 ms at 9600 baud.
+/// before the computed 1000 ms at 9600 baud, on a synchronous handle; not run on the overlapped one of now.
 pub fn Port.drain(mut port: Port) needs { System } fails { Error } {
     if std.os.target() is .Windows { windows_drain(mut port)? } else { linux_drain(mut port)? }
 }
@@ -229,8 +252,13 @@ pub fn Port.discard_output(mut port: Port) needs { System } fails { Error } {
 /// long as the octets take on the line, or, while flow control has stopped the line, until the kernel gives up after a
 /// time of its own, usually 30 s, not one of the caller's. `output_waiting` lets a program look first. To close at
 /// once call `discard_output` first, which not every driver can do.
-/// On Windows it looks at the driver's queue for up to 30 s, then either flushes and closes or, when octets are still
-/// there, throws them away and closes without a flush: not tried with a stopped line.
+/// On Windows it looks at the driver's queue for up to 30 s and throws away what is still there then. Only without
+/// flow control is an empty queue followed by a flush; with flow control the line could stop at any time and the flush
+/// has no limit, so the adapter is given the time of 128 octets (at most half a second) instead, and the last octets
+/// could be lost. Not run on Windows, nor was it tried whether `CloseHandle` of a driver can wait for the line.
+/// A port whose driver did not give a request up (see `read`) is only closed, with no flush and no waiting of this
+/// library. It is not known whether `CloseHandle` then returns, whether the port becomes free, or whether the program
+/// can end while the request is still there.
 pub fn Port.close(move port: Port) needs { System, std.sys.Poll } {
     if std.os.target() is .Windows { windows_close(move port) } else { linux_close(move port) }
 }

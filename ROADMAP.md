@@ -12,6 +12,13 @@
 | 0.2.0 | Sending a break | done |
 | 0.2.0 | USB vendor and product number in the list of ports | done |
 | 0.2.0 | `port_tool` and the docs for all of it, tried on adapters | done |
-| 0.3.0 | Windows | planned |
+| 0.3.0 | Trial: a serial port on Windows in Blood, tried on two adapters | done |
+| 0.3.0 | The calls of Linux in files of their own, the package translates for Windows | done |
+| 0.3.0 | Windows: open, set, read, write, drain, discard, close | done |
+| 0.3.0 | Windows: control lines, waiting octets, break, flow control | done |
+| 0.3.0 | Windows: list the ports with their USB numbers | done |
+| 0.3.0 | Check, test and build on Windows by CI | done |
+| 0.3.0 | `port_tool` and the docs for Windows, tried on two adapters | done |
+| later | Windows: try flow control, breaks, time limits and unplugging on adapters | planned |
 | later | macOS (Apple silicon) | planned |
 | later | Offer the library to Blood, as a package or for `std` | planned |

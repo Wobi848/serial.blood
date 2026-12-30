@@ -44,6 +44,11 @@ MS/TP in `bacnet.blood` and later `modbus.blood`; it knows nothing of either.
 - `list_ports` for Linux and Windows.
 - `port_tool` on Windows.
 
+## After 0.3.0
+
+- Windows: `write` and `close` keep their limits on a line that flow control has stopped. Not run on Windows yet; the
+  results below were measured with the synchronous calls of 0.3.0.
+
 ## Decided
 
 - **`struct termios2` with `BOTHER`** instead of the older call: the speed is a number, so 76800 and 250000 work.
@@ -69,12 +74,16 @@ MS/TP in `bacnet.blood` and later `modbus.blood`; it knows nothing of either.
 
 For Windows:
 
-- **A handle without `FILE_FLAG_OVERLAPPED`, and the time limits of `SetCommTimeouts`:** a read returns as soon as
-  something is there, or with nothing after the limit. The kernel then writes to no memory after a call has returned.
-- **`write` goes out in pieces**, each one call that cannot be cut short, so that its length follows the speed and the
-  limit.
-- **`close` watches the driver's queue for up to 30 s** and throws away what is left then: flushing and closing could
-  wait for a stopped line for ever.
+- **Reads and writes are overlapped requests,** with the time limits of `SetCommTimeouts` as before, and a limit of
+  this end a little behind them: WCH's driver did not end a synchronous `WriteFile` on a line stopped by XOFF. A
+  request that runs past it is called off (`CancelIoEx`, then `PurgeComm`). Its memory is its own, and is kept for
+  good when the driver does not give it up: the kernel may still use it. That port is then of no more use
+  (`Disconnected`), so there is at most one such request per port; the box for it is taken at `open`. A second thread calling off a synchronous
+  call would return only if the driver obeyed.
+- **`write` goes out in pieces,** so that its length follows the speed and the limit. Nothing of a piece that was
+  called off is written again.
+- **`close` watches the driver's queue for up to 30 s** and throws away what is left then. `FlushFileBuffers` has no
+  limit, so it is called only when the port is set without flow control; else the adapter gets a little time.
 - **The calls sit behind private services**, so that order, errors and pieces are tested on every system against a
   stand-in. Blood allows `@target` only on foreign operations and tests, so the private functions are `linux_x` and
   `windows_x`, chosen by `std.os.target()`. Linux can translate for Windows but not link.
@@ -136,7 +145,7 @@ other:
 
 ## Not shown yet
 
-On Windows, with this library: unplugging, flow control, breaks, marked errors (the library refuses them), reading the
+On Windows, with this library: the overlapped reads and writes, unplugging, flow control, breaks, marked errors (the library refuses them), reading the
 input lines, `input_waiting` and `output_waiting`, what happens to the lines and to a stopped line at `close`, FTDI and
 `usbser`.
 
