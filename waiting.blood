@@ -34,7 +34,7 @@ pub fn Port.input_waiting(port: Port) -> u64 needs { System } fails { Error } {
 /// What the driver has handed to the adapter and the adapter has not yet sent is usually missing, so 0 does not mean
 /// that the line is quiet (`drain` came back about 70 ms early at 9600 baud with a CH343 and a CH340). How the rest is
 /// counted depends on the driver. Some have no count and always give 0, as a pseudo-terminal does. Linux `cdc_acm`
-/// counts each buffer in use as a full one, so it can report more than was written (read in its source, not tried).
+/// counts each buffer in use as a full one: a CH343 reported 1920 for 1500 octets written, then went down in steps.
 pub fn Port.output_waiting(port: Port) -> u64 needs { System } fails { Error } {
     waiting(port.fd, TIOCOUTQ)?
 }

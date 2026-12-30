@@ -81,10 +81,21 @@ On x86-64, two RS-485 adapters joined to each other, in both directions with `po
   nothing is thrown away. In the Linux 6.12 modules `cdc_acm` has the function for it and `usbserial` (under `ch341`,
   FTDI, CP210x) has none, so FTDI and CP210x are expected to behave like `ch341`; they were not tried.
 
+For 0.2.0, on the same two adapters in both directions:
+
+- 5, 6, 7 and 8 data bits, each with no, even, mark and space parity at 38400 baud: 256 of 256 octets the same. Heard with
+  8N1, the parity bit of 7M1 was 1 and that of 7S1 was 0.
+- `input_waiting` rose and `output_waiting` fell to 0 while 1500 octets went out at 9600 baud. The CH343 reported 1920 at
+  first and went down in steps of 640, the CH340 counted exactly.
+- A break of 50 ms reached the other end, where it arrived as a plain 0 without a mark. Wrong frames (half and twice the
+  speed) and wrong parity were not marked either. All 256 values came through `MarkDecoder` unchanged.
+- `XonXoff` stopped neither adapter: 11 octets written after 0x13 had arrived went out at once. The CH340 sent with `RtsCts`
+  while CTS was off.
+
 ## Not shown yet
 
-- On adapters: the control lines, the waiting octets, flow control, break, the RS-485 mode (no hardware with it), mark
-  and space parity, 5 and 6 data bits, a mark for an error or break, and `hang_up_on_close`. They were tried with
-  pseudo-terminals, which lack most of them, and with simulated drivers only.
+- Control lines and `hang_up_on_close` on the wires: both adapters took every call, but nothing was joined to the pins.
+- Flow control that stops a line, and a mark for an error or break: neither adapter did either (see above).
+- The RS-485 mode: there was no hardware with it, both adapters answer `Unsupported`; tried with a simulated driver only.
 - arm64, other adapters and drivers such as FTDI and CP210x, speeds above 115200, a long line.
 - Real root against `TIOCEXCL`: it does not keep root out, which was not tried on an adapter.

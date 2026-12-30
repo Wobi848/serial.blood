@@ -27,8 +27,9 @@ pub enum Parity {
 pub enum StopBits { One, Two }
 
 /// What arrives for a character that the line did not bring as it should. In either case the error is only seen where
-/// the adapter and its driver see it: a CH343 and a CH340 reported no wrong parity at all. So no 0 and no mark does
-/// not mean that there was no error; only the checksum of a protocol finds it.
+/// the adapter and its driver see it: a CH343 and a CH340 reported no wrong parity, no wrong frame and no break at all
+/// (a break arrived as a plain 0). So no 0 and no mark does not mean that there was no error; only the checksum of a
+/// protocol finds it.
 @derive(Copy, Eq, Show)
 pub enum LineErrors {
     /// With parity, a character with a wrong one may arrive as 0, which cannot be told from a 0 that was sent.
@@ -39,7 +40,10 @@ pub enum LineErrors {
     Marked
 }
 
-/// How one end tells the other to stop sending for a while. With either kind the other end can stop the line:
+/// How one end tells the other to stop sending for a while. A driver may take the setting and ignore it: a CH343
+/// (`cdc_acm`) and a CH340 (`ch341`) took `XonXoff`, and what was written after a 0x13 had arrived went out all the same;
+/// the CH340 sent with `RtsCts` while CTS was off. Try it on the adapter in question. Where it works, the other end can
+/// stop the line:
 ///
 /// - `write` may then wait for it, up to its time limit.
 /// - `drain` can wait forever: it has no time limit, and what the driver holds does not leave while the line is

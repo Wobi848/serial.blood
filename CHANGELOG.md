@@ -10,7 +10,8 @@
 - Flow control: `Settings.flow` with `FlowControl.None` (the default, as before), `.RtsCts` and `.XonXoff`. With it the
   other end can stop the line: `write` then waits up to its time limit, `drain` can wait forever and `close` with
   output waiting until the kernel gives up, usually after 30 s. XON/XOFF takes the octets 0x11 and 0x13 out of what
-  arrives: for text, not for binary protocols. Whether the port sends 0x13 itself depends on the driver.
+  arrives: for text, not for binary protocols. A driver may take the setting and ignore it: a CH343 and a CH340 went on
+  sending after a 0x13, and the CH340 with `.RtsCts` while CTS was off.
 - `Port.set_break` starts and ends a break. Starting one waits until the driver has sent its output, with no time
   limit of the caller. It holds the line until it is ended, and one during output may destroy characters: `drain`
   first. Some drivers accept a break and do nothing.
@@ -22,7 +23,7 @@
   for `StopBits.Two`; `bits_per_character` counts 2.
 - `Settings.line_errors` with `LineErrors.Marked`: the kernel marks characters with a wrong parity or frame and breaks,
   and `MarkDecoder` takes the marks apart into good octets and `BadOctet`s. An adapter that does not report an error
-  gives no mark (a CH343 and a CH340 reported no wrong parity).
+  gives no mark (a CH343 and a CH340 reported no wrong parity, no wrong frame and no break).
 - `Settings.hang_up_on_close` lowers DTR and RTS when the port is closed (off by default). With `false`, a driver that
   keeps HUPCL is not reported.
 - The list of ports has the USB vendor and product number of an adapter (`PortInfo.vendor_id`, `PortInfo.product_id`).

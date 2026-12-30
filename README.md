@@ -5,7 +5,7 @@ The speed is a number, so 76800 or 250000 baud work if the adapter can make them
 
 **State: pre-alpha, Linux only, built with Blood 0.0.26.** Tested on x86-64 with a WCH CH343 (`cdc_acm`) and a
 WCH CH340 (`ch341`) RS-485 adapter, up to 115200 baud. Not tested: arm64, other adapters and drivers (FTDI, CP210x),
-faster speeds, a long line, most of what is new since 0.1.0. New in `main`: [CHANGELOG.md](CHANGELOG.md).
+faster speeds, a long line, the RS-485 mode, wired control lines. New in `main`: [CHANGELOG.md](CHANGELOG.md).
 
 ## Add it to a package
 
@@ -52,9 +52,9 @@ pub fn main() needs { std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
 
 `Settings { baud: 38400 }` is 8N1, without flow control; `port.change` sets an open port anew. The rest:
 - `data_bits` `.Five` to `.Eight`, `parity` `.None`, `.Even`, `.Odd`, `.Mark`, `.Space`, `stop_bits` `.One`, `.Two`.
-- `flow` `.RtsCts` or `.XonXoff` (takes 0x11 and 0x13 out of what arrives: not for binary data).
-- `line_errors: .Marked` marks wrong parity, frame errors and breaks; `MarkDecoder.new().decode` takes what `read`
-  gave apart into good octets and `BadOctet`s. `hang_up_on_close: true` lowers DTR and RTS on close.
+- `flow` `.RtsCts` or `.XonXoff` (not for binary data: takes out 0x11 and 0x13). Both test adapters ignored a 0x13.
+- `line_errors: .Marked` marks wrong parity, frame errors and breaks where the driver reports them (neither test adapter
+  did); `MarkDecoder` takes the marks apart. `hang_up_on_close: true` lowers DTR and RTS on close.
 - `set_rts`, `set_dtr`, `input_lines` (CTS, DSR, DCD, RI); Linux raises DTR and RTS when a port is opened.
 - `input_waiting` (counts at most 4095), `output_waiting` (what the driver says is still to send).
 - `set_break(true)` holds the line until `set_break(false)`. `drain` first: a break may destroy octets on their way.
