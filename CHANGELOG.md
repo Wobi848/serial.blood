@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
-Windows. The names of 0.2.0 are unchanged, and on Linux the library does what it did. On Windows 11 it was run with a
+Windows. Pre-alpha. The names of 0.2.0 are unchanged, and on Linux the library does what it did. On Windows 11 it was run with a
 CH343 and a CH340, both with WCH's drivers, joined to each other; what that showed and what not is in
 [docs/concept.md](docs/concept.md).
 
