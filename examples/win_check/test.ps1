@@ -8,10 +8,10 @@ $steps = @(
   @('Haupttest', 'port_tool.exe', 'pair COM3 COM6', 90)
 )
 foreach ($s in '1','2','3','4','5','6','10','11','9','8a','8b','7b','7e','7f','7a','7c','7d','12') {
-  $steps += ,@("Pruefung $s", 'win_check.exe', "COM3 COM6 $s", $(if ($s -in '7d','7f') { 50 } else { 30 }))
+  $steps += ,@("Pruefung $s", 'win_check.exe', "COM3 COM6 $s", $(if ($s -like '7*') { 75 } else { 30 }))
 }
 Set-Content -Path $out -Value "== start $(Get-Date -Format s)" -Encoding ascii
-Write-Host "Insgesamt $($steps.Count) Schritte, etwa 3 Minuten. Was haengt, wird abgebrochen."
+Write-Host "Insgesamt $($steps.Count) Schritte, etwa 2 bis 4 Minuten. Was haengt, wird abgebrochen."
 Write-Host ''
 $n = 0
 foreach ($step in $steps) {

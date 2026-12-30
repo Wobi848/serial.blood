@@ -28,6 +28,20 @@ priv fn calling(way: str, call: str) needs { std.sys.Stdio } {
     say("$way: calling $call")
 }
 
+/// Prints what `output_waiting` says at the moment called `moment`, or its error.
+priv fn say_waiting(port: serial.Port, way: str, moment: str) needs { serial.System, std.sys.Stdio } {
+    calling(way, "output_waiting")
+    try { say("$way: output_waiting $moment ${port.output_waiting()?}") } catch { error => failed(way, error) }
+}
+
+/// Closes `port` and says how long that took.
+priv fn close_timed(move port: serial.Port, way: str, name: str) needs { serial.System, std.sys.Poll, std.sys.Stdio } {
+    calling(way, "close of $name")
+    let start = std.perf.now_ns()
+    port.close()
+    say("$way: close of $name took ${ms(std.perf.now_ns() - start)}")
+}
+
 /// Stops `from` with a 0x13, writes 200 octets, lets it go on, and writes 64 more.
 priv fn stop_and_go(from_path: str, to_path: str, way: str)
     needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } fails { serial.Error }
@@ -36,8 +50,9 @@ priv fn stop_and_go(from_path: str, to_path: str, way: str)
     defer to.close()
     defer calling(way, "close of $to_path (listening end)")
     let from = serial.open(from_path, serial.Settings { baud: 9600, flow: .XonXoff })?
-    defer from.close()
-    defer calling(way, "close of $from_path (stopped end)")
+    // The good path closes it at the end, with the time taken.
+    errdefer from.close()
+    errdefer calling(way, "close of $from_path (stopped end)")
     clear(mut from)?
     clear(mut to)?
     calling(way, "write of 0x13")
@@ -64,8 +79,11 @@ priv fn stop_and_go(from_path: str, to_path: str, way: str)
         calling(way, "discard_output")
         from.discard_output()?
         say("$way: rest discarded")
+        say_waiting(from, way, "right after discard_output")
     }
     write_more(mut from, mut to, way)?
+    say_waiting(from, way, "after the 64 more")
+    close_timed(move from, way, "$from_path (stopped end)")
 }
 
 /// Does the port still work after a write that was called off: 64 octets of 0x80 to 0xBF, unlike those before.
@@ -100,16 +118,37 @@ priv fn close_stopped(from_path: str, to_path: str, way: str, discard: bool)
         from.write(octets.view_of(), 1_000 * MS)?
     }
     say("$way, $how: write ${outcome(move written)}")
-    try { say("$way, $how: output_waiting before ${from.output_waiting()?}") } catch { error => failed(way, error) }
-    let start = std.perf.now_ns()
-    let discarded: Result<(), serial.Error> = if discard { try from.discard_output() } else { .Ok(()) }
-    from.close()
-    say("$way, $how: took ${ms(std.perf.now_ns() - start)}, discard_output ${outcome(move discarded)}")
+    say_waiting(from, "$way, $how", "before")
+    if discard {
+        calling("$way, $how", "discard_output")
+        let start = std.perf.now_ns()
+        let discarded: Result<(), serial.Error> = try from.discard_output()
+        say("$way, $how: discard_output ${outcome(move discarded)} after ${ms(std.perf.now_ns() - start)}")
+        say_waiting(from, "$way, $how", "right after discard_output")
+        pause(100)
+        say_waiting(from, "$way, $how", "100 ms after discard_output")
+    }
+    close_timed(move from, "$way, $how", "$from_path (stopped end)")
     let got = std.bytes.Bytes.new()
     take(mut to, mut got, 200, 200, 1_000)?
     say("$way, $how: ${got.len()} octets arrived during or after it")
     to.write([XON], 500 * MS)?
     clear(mut to)?
+    reopen(from_path, mut to, "$way, $how, reopened")?
+}
+
+/// Does the port work again after that close: opens it anew, writes 64 octets to `to`, and closes it.
+priv fn reopen(from_path: str, mut to: serial.Port, way: str)
+    needs { serial.System, std.sys.Poll, std.sys.Stdio } fails { serial.Error }
+{
+    calling(way, "open of $from_path")
+    let from = serial.open(from_path, serial.Settings { baud: 9600, flow: .XonXoff })?
+    let used: Result<(), serial.Error> = try {
+        clear(mut from)?
+        write_more(mut from, mut to, way)?
+    }
+    say("$way: use ${outcome(move used)}")
+    close_timed(move from, way, from_path)
 }
 
 fn step_stop_a(a: str, b: str) needs { serial.System, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } {
