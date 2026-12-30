@@ -9,9 +9,11 @@ pub enum Setting { Speed, DataBits, Parity, StopBits, FlowControl, Rs485, LineEr
 pub enum Error {
     /// There is no such port, or its adapter is gone.
     NotFound
-    /// The user may not open the port. On most Linux systems it takes the group `dialout` or `uucp`.
+    /// The user may not open the port. On most Linux systems it takes the group `dialout` or `uucp`. Windows does not
+    /// give this: see `InUse`.
     Denied
-    /// Another program (or this one) has the port open for itself.
+    /// Another program (or this one) has the port open for itself. Windows says "access denied" (5) for this and for a
+    /// missing right alike; it is taken for this, since there every user may usually open a port.
     InUse
     /// The path is no serial port.
     NotSerial
@@ -23,6 +25,6 @@ pub enum Error {
     Disconnected
     /// The port took nothing more within the time; `written` octets were taken before.
     WriteTimeout { written: u64 }
-    /// Any other error of the operating system, with its `errno`.
+    /// Any other error of the operating system, with its `errno`, or on Windows the code of `GetLastError`.
     System { code: i32 }
 }

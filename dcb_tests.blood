@@ -21,18 +21,18 @@ priv fn refused_dcb_speed(wanted: u32, taken: u32) -> bool {
 test "a DCB is these octets" {
     let plain: [u8; 28] = [
         28, 0, 0, 0,  0x00, 0x96, 0, 0,  0x11, 0x10, 0, 0,  0, 0,
-        0, 0,  0, 0,  8, 0, 0,  0, 0,  0, 0, 0,  0, 0,
+        0, 0,  0, 0,  8, 0, 0,  0x11, 0x13,  0, 0, 0,  0, 0,
     ]
     assert dcb_of(Settings { baud: 38400 }) == plain
     let odd: [u8; 28] = [
         28, 0, 0, 0,  0x80, 0x25, 0, 0,  0x13, 0x10, 0, 0,  0, 0,
-        0, 0,  0, 0,  7, 1, 2,  0, 0,  0, 0, 0,  0, 0,
+        0, 0,  0, 0,  7, 1, 2,  0x11, 0x13,  0, 0, 0,  0, 0,
     ]
     assert dcb_of(Settings { baud: 9600, data_bits: .Seven, parity: .Odd, stop_bits: .Two }) == odd
     // fBinary, fOutxCtsFlow, DTR_CONTROL_ENABLE, RTS_CONTROL_HANDSHAKE; XonLim 2048, XoffLim 512.
     let wires: [u8; 28] = [
         28, 0, 0, 0,  0x04, 0x03, 0x02, 0x01,  0x15, 0x20, 0, 0,  0, 0,
-        0, 8,  0, 2,  8, 0, 0,  0, 0,  0, 0, 0,  0, 0,
+        0, 8,  0, 2,  8, 0, 0,  0x11, 0x13,  0, 0, 0,  0, 0,
     ]
     assert dcb_of(Settings { baud: 0x0102_0304, flow: .RtsCts }) == wires
     // fBinary, DTR, fTXContinueOnXoff, fOutX, fInX, RTS_CONTROL_ENABLE; XonChar 0x11, XoffChar 0x13.

@@ -1,5 +1,7 @@
 Package {
     name: "serial"
     version: "0.2.0"
-    ffi: Ffi { symbols: ["open", "read", "write", "close", "ioctl", "flock"] }
+    ffi: Ffi { symbols: ["open", "read", "write", "close", "ioctl", "flock", "CreateFileW", "CloseHandle", "GetLastError", "ReadFile",
+        "WriteFile", "FlushFileBuffers", "GetCommState", "SetCommState", "SetCommTimeouts", "PurgeComm",
+        "ClearCommError", "Sleep"] }
 }

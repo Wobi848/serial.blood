@@ -1,0 +1,330 @@
+namespace serial
+
+// A stand-in for the calls of Windows. None of this shows what Windows or a driver does.
+
+priv const LINE_9600: Settings = Settings { baud: 9600 }
+
+/// What the stand-in answers, and what it was asked. An `error_..` of 0 means that the call succeeds.
+priv struct FakeWindows {
+    priv opened: std.sync.Atomic<u32>
+    priv closed: std.sync.Atomic<u32>
+    priv timeouts_set: std.sync.Atomic<u32>
+    priv read_ms: std.sync.Atomic<u32>
+    priv write_ms: std.sync.Atomic<u32>
+    priv purged: std.sync.Atomic<u32>
+    priv flushed: std.sync.Atomic<u32>
+    /// The octets still to be sent; each look at them finds `sent_per_look` fewer.
+    priv queued: std.sync.Atomic<u64>
+    priv sent_per_look: u64 = 0
+    /// What a read gives, each octet 0x41.
+    priv arrives: u64 = 0
+    /// What a write takes at most.
+    priv takes: u64 = 4096
+    priv error_open: i32 = 0
+    priv error_state: i32 = 0
+    priv error_write: u32 = 0
+    priv error_in_use: i32 = 0
+    /// The speed that is reported instead of the one that was set, if not 0.
+    priv other_speed: u32 = 0
+    priv taken: std.sync.Atomic<u32>
+}
+
+priv fn fake() -> FakeWindows {
+    FakeWindows {
+        opened: std.sync.Atomic.new(0), closed: std.sync.Atomic.new(0), timeouts_set: std.sync.Atomic.new(0),
+        read_ms: std.sync.Atomic.new(0), write_ms: std.sync.Atomic.new(0), purged: std.sync.Atomic.new(0),
+        flushed: std.sync.Atomic.new(0), queued: std.sync.Atomic.new(0),
+        taken: std.sync.Atomic.new(0),
+    }
+}
+
+priv fn answer(code: i32) fails { std.os.Errno } {
+    if code != 0 { fail std.os.Errno { code } }
+}
+
+priv fn count_up(counter: std.sync.Atomic<u32>, by: u32) { let _ = counter.fetch_add(by, .SeqCst) }
+priv fn keep(slot: std.sync.Atomic<u32>, value: u32) { slot.store(value, .SeqCst) }
+
+/// The queue as it is now; `sent` of it are gone at the next look.
+priv fn look(queue: std.sync.Atomic<u64>, sent: u64) -> u64 {
+    let left = queue.load(.SeqCst)
+    queue.store(left - std.num.min(left, sent), .SeqCst)
+    left
+}
+
+priv fn report_dcb(state: FakeWindows, mut dcb: [u8; 28]) {
+    put_u32(mut dcb, DCB_AT_BAUD, state.taken.load(.SeqCst))
+    dcb[DCB_AT_BYTE_SIZE] = 8
+    dcb[DCB_AT_XON_CHAR] = START
+    dcb[DCB_AT_XOFF_CHAR] = STOP
+}
+
+priv layer Stand(state: view FakeWindows): WinCalls {
+    fn open(path: [u16]) -> u64 fails { std.os.Errno } {
+        count_up(state.opened, 1)
+        answer(state.error_open)?
+        7
+    }
+    fn close(handle: u64) { count_up(state.closed, 1) }
+    fn get_state(handle: u64, mut dcb: [u8; 28]) fails { std.os.Errno } { report_dcb(state, mut dcb) }
+    fn set_state(handle: u64, dcb: [u8; 28]) fails { std.os.Errno } {
+        answer(state.error_state)?
+        let speed = if state.other_speed == 0 { u32_at(dcb, DCB_AT_BAUD) } else { state.other_speed }
+        keep(state.taken, speed)
+    }
+    fn set_timeouts(handle: u64, timeouts: [u32; 5]) fails { std.os.Errno } {
+        answer(state.error_in_use)?
+        count_up(state.timeouts_set, 1)
+        keep(state.read_ms, timeouts[2])
+        keep(state.write_ms, timeouts[4])
+    }
+    fn read(handle: u64, mut into: [u8; 4096]) -> u64 fails { std.os.Errno } {
+        answer(state.error_in_use)?
+        into = [0x41; 4096]
+        state.arrives
+    }
+    fn write(handle: u64, octets: [u8]) -> WriteDone {
+        let count = std.num.min(state.takes, octets.len)
+        WriteDone { count, code: state.error_write }
+    }
+    fn flush(handle: u64) fails { std.os.Errno } {
+        answer(state.error_in_use)?
+        count_up(state.flushed, 1)
+    }
+    fn purge(handle: u64, what: u32) fails { std.os.Errno } {
+        answer(state.error_in_use)?
+        keep(state.purged, what)
+    }
+    fn output_queue(handle: u64) -> u64 fails { std.os.Errno } {
+        answer(state.error_in_use)?
+        look(state.queued, state.sent_per_look)
+    }
+    fn sleep(ms: u32) {}
+}
+
+priv fn windows_port() -> Port {
+    Port { fd: -1, handle: 7, settings: LINE_9600, timeouts: comm_timeouts(0, 0), queues: [] }
+}
+
+priv fn drop_port(move port: Port) {
+    let Port { .. } = move port
+}
+
+priv fn open_failure(path: str, settings: Settings) -> Option<Error> needs { WinCalls } {
+    try {
+        drop_port(open_with(path, settings)?)
+        .None
+    } catch { error => .Some(error) }
+}
+
+priv fn wide(text: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for i in 0..text.len() { out.push(text.byte(i).to_u16()) }
+    out.push(0)
+    out
+}
+
+test "a COM port is opened with the prefix, whether it was given or not" {
+    for path in ["COM3", "com3", "\\\\.\\COM3", "\\\\.\\Com3"] {
+        assert windows_path(path).unwrap_or([]).view_of() == wide("\\\\.\\COM3").view_of()
+    }
+    assert windows_path("COM12").unwrap_or([]).view_of() == wide("\\\\.\\COM12").view_of()
+}
+
+test "other text is NotSerial and no file of that name is opened" {
+    let state = fake()
+    provide { Stand(state) } {
+        for path in ["", "COM", "COM3:", "COM3x", "COMx", "XOM3", "C:\\COM3", "\\\\.\\", "\\\\.\\C:", "/dev/ttyS0",
+            "COM3\u{0}", " COM3", "\\\\.\\\\\\.\\COM3"] {
+            assert open_failure(path, LINE_9600) == .Some(Error.NotSerial)
+        }
+    }
+    assert state.opened.load(.SeqCst) == 0
+}
+
+test "open sets the port, its time limits, and throws away what had arrived" {
+    let state = fake()
+    provide { Stand(state) } {
+        let port = open_with("COM3", LINE_9600)?
+        assert port.handle == 7
+        assert port.timeouts == comm_timeouts(0, 0)
+        assert state.timeouts_set.load(.SeqCst) == 1
+        assert state.purged.load(.SeqCst) == 0xA
+        assert state.closed.load(.SeqCst) == 0
+        drop_port(move port)
+    }
+}
+
+test "a refused setting closes the handle" {
+    let state = fake()
+    state.other_speed = 19200
+    provide { Stand(state) } {
+        assert open_failure("COM3", LINE_9600) == .Some(Error.Refused { setting: .Speed })
+        assert open_failure("COM3", Settings { baud: 0 }) == .Some(Error.Refused { setting: .Speed })
+        assert open_failure("COM3", Settings { baud: 9600, line_errors: .Marked })
+            == .Some(Error.Refused { setting: .LineErrors })
+    }
+    assert state.opened.load(.SeqCst) == 3
+    assert state.closed.load(.SeqCst) == 3
+}
+
+/// The error of an open where `CreateFileW` or `SetCommState` gives the code.
+priv fn failing_open(at_open: i32, at_state: i32) -> Option<Error> {
+    let state = fake()
+    state.error_open = at_open
+    state.error_state = at_state
+    provide { Stand(state) } { open_failure("COM3", LINE_9600) }
+}
+
+test "the codes of Windows at open" {
+    for code in [2i32, 3, 433, 1167] { assert failing_open(code, 0) == .Some(Error.NotFound) }
+    for code in [5i32, 32] { assert failing_open(code, 0) == .Some(Error.InUse) }
+    assert failing_open(87, 0) == .Some(Error.System { code: 87 })
+    assert failing_open(0, 1) == .Some(Error.NotSerial)
+    assert failing_open(0, 87) == .Some(Error.System { code: 87 })
+    assert failing_open(0, 31) == .Some(Error.Disconnected)
+}
+
+test "the codes of Windows on an open port" {
+    for code in [5u32, 22, 31, 433, 995, 1167, 1617] { assert windows_error(code) == .Disconnected }
+    for code in [1u32, 2, 87, 121] { assert windows_error(code) == .System { code: code.to_i32() } }
+}
+
+test "read appends at most 4096 octets and sets the limit only when it changes" {
+    let state = fake()
+    state.arrives = 5000
+    provide { Stand(state) } {
+        let port = windows_port()
+        defer drop_port(move port)
+        let into = std.bytes.Bytes.new()
+        into.push_byte(1)
+        for _ in 0..3 { assert read_with(mut port, mut into, deadline_after(1_000_000_000))? == 4096 }
+        assert into.len() == 1 + 3 * 4096
+        assert state.timeouts_set.load(.SeqCst) == 1
+        assert state.read_ms.load(.SeqCst) == 1000
+        assert state.write_ms.load(.SeqCst) == 1
+        assert read_with(mut port, mut into, deadline_after(2_000_000_000))? == 4096
+        assert state.timeouts_set.load(.SeqCst) == 2
+    }
+}
+
+/// What `read` gives when the calls on the port fail with `code`, with nothing there before its limit of 0.
+priv fn quiet_read(code: i32) -> Result<u64, Error> {
+    let state = fake()
+    state.error_in_use = code
+    provide { Stand(state) } {
+        let port = windows_port()
+        defer drop_port(move port)
+        let into = std.bytes.Bytes.new()
+        try { read_with(mut port, mut into, 0)? }
+    }
+}
+
+test "a quiet read returns 0, and Disconnected when the port is gone" {
+    assert quiet_read(0) == .Ok(0)
+    assert quiet_read(22) == .Err(Error.Disconnected)
+}
+
+test "a piece takes at most half the limit of its call and half a second" {
+    let slow = Settings { baud: 1200 }
+    assert piece_len(slow, 60_000_000_000) == 59
+    assert piece_len(LINE_9600, 60_000_000_000) == 479
+    assert piece_len(LINE_9600, 200_000_000) == 95
+    assert piece_len(LINE_9600, 1_000_000) == 16
+    assert piece_len(LINE_9600, 0) == 16
+    assert piece_len(Settings { baud: 4_000_000 }, 60_000_000_000) == 4096
+}
+
+priv fn one_write(mut port: Port, length: u64, timeout_ns: u64) -> Written needs { WinCalls } fails { Error } {
+    let octets: [u8; 4000] = [0x55; 4000]
+    write_with(mut port, octets[0..length], deadline_after(timeout_ns))?
+}
+
+test "one call gets one piece and no longer than what is left of the limit" {
+    let state = fake()
+    provide { Stand(state) } {
+        let port = windows_port()
+        defer drop_port(move port)
+        let first = one_write(mut port, 4000, 300_000_000)?
+        assert first.count == 143 || first.count == 142
+        assert !first.gave_up
+        assert state.write_ms.load(.SeqCst) == 300
+        assert one_write(mut port, 3, 300_000_000)?.count == 3
+        assert state.timeouts_set.load(.SeqCst) == 1
+        // Never more than a minute, however long the limit is.
+        assert one_write(mut port, 3, std.u64.MAX)?.count == 3
+        assert state.write_ms.load(.SeqCst) == 60_000
+        // With nothing left the call still has a limit: 0 would mean none.
+        assert one_write(mut port, 3, 0)?.count == 3
+        assert state.write_ms.load(.SeqCst) == 1
+    }
+}
+
+/// What one write of 100 octets tells when `WriteFile` takes `takes` of them and ends with `code`.
+priv fn written_with(takes: u64, code: u32) -> Result<(u64, bool), Error> {
+    let state = fake()
+    state.takes = takes
+    state.error_write = code
+    provide { Stand(state) } {
+        let port = windows_port()
+        defer drop_port(move port)
+        try {
+            let written = one_write(mut port, 100, 1_000_000_000)?
+            (written.count, written.gave_up)
+        }
+    }
+}
+
+test "a write that ran into its limit with error 121 ends the writing" {
+    assert written_with(40, 0) == .Ok((40, false))
+    assert written_with(0, 0) == .Ok((0, false))
+    assert written_with(0, 121) == .Ok((0, true))
+    assert written_with(12, 121) == .Ok((12, true))
+    assert written_with(0, 995) == .Err(Error.Disconnected)
+    assert written_with(0, 87) == .Err(Error.System { code: 87 })
+}
+
+test "drain and discard flush and purge" {
+    let state = fake()
+    provide { Stand(state) } {
+        drain_with(7)?
+        assert state.flushed.load(.SeqCst) == 1
+        purge_with(7, PURGE_RXABORT | PURGE_RXCLEAR)?
+        assert state.purged.load(.SeqCst) == 0xA
+        purge_with(7, PURGE_TXABORT | PURGE_TXCLEAR)?
+        assert state.purged.load(.SeqCst) == 0x5
+    }
+    state.error_in_use = 1167
+    provide { Stand(state) } {
+        assert (try { drain_with(7)? }) == .Err(Error.Disconnected)
+        assert (try { purge_with(7, PURGE_RXCLEAR)? }) == .Err(Error.Disconnected)
+    }
+}
+
+test "close waits for the queue, then flushes and closes" {
+    let state = fake()
+    state.queued.store(300, .SeqCst)
+    state.sent_per_look = 100
+    provide { Stand(state) } { close_with(7, 60_000_000_000) }
+    assert state.queued.load(.SeqCst) == 0
+    assert state.flushed.load(.SeqCst) == 1
+    assert state.purged.load(.SeqCst) == 0
+    assert state.closed.load(.SeqCst) == 1
+}
+
+test "close gives up on a queue that stands still, and does not flush it" {
+    let state = fake()
+    state.queued.store(300, .SeqCst)
+    provide { Stand(state) } { close_with(7, 1_000_000) }
+    assert state.purged.load(.SeqCst) == 0x5
+    assert state.flushed.load(.SeqCst) == 0
+    assert state.closed.load(.SeqCst) == 1
+}
+
+test "a port whose adapter is gone is closed all the same" {
+    let state = fake()
+    state.queued.store(300, .SeqCst)
+    state.error_in_use = 31
+    provide { Stand(state) } { close_with(7, 60_000_000_000) }
+    assert state.closed.load(.SeqCst) == 1
+}
