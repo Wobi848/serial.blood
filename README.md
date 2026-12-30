@@ -6,18 +6,18 @@ Serial ports for [Blood](https://github.com/anomalyco/blood), in Blood alone: no
 The speed is a number, so 76800 or 250000 baud work if the adapter can make them. **State: pre-alpha, Linux and
 Windows, built with Blood 0.0.26.** Tested on x86-64 with WCH CH343 and CH340 RS-485 adapters up to 115200 baud. Not
 tested: arm64 Linux, other adapters (FTDI, CP210x), faster speeds, a long line, RS-485 mode, control lines on wires, unplugging on Windows.
-> **macOS 15+ (Apple silicon, from 0.4.0) is EXPERIMENTAL: tested on pseudo-terminals at most, NEVER on an adapter. Reports welcome.**
+> **macOS 15+ (Apple silicon) is EXPERIMENTAL: tested on pseudo-terminals, NEVER on an adapter. Reports welcome.**
 
 ## Add it to a package
 
-It declares system calls (`ffi`), which you must allow; `.Fs` is for the list of ports: `blood pkg add github:Wobi848/serial.blood@v0.3.1 --name serial --caps Fs --allow-ffi`, or by hand:
+It declares system calls (`ffi`), which you must allow; `.Fs` is for the list of ports: `blood pkg add github:Wobi848/serial.blood@v0.4.0 --name serial --caps Fs --allow-ffi`, or by hand:
 
 ```text
 Package {
     name: "app"
     entry: "app.main"
     caps: [.Fs, .Stdio]
-    deps: [Dep { name: "serial", source: .Git { url: "https://github.com/Wobi848/serial.blood.git", tag: "v0.3.1" }, caps: [.Fs], allow_ffi: true }]
+    deps: [Dep { name: "serial", source: .Git { url: "https://github.com/Wobi848/serial.blood.git", tag: "v0.4.0" }, caps: [.Fs], allow_ffi: true }]
 }
 ```
 

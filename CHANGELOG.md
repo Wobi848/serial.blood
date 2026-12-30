@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 macOS 15 and newer on Apple silicon, **experimental: NOT TRIED ON ADAPTERS.** Pre-alpha. No public name changed.
 

@@ -1,6 +1,6 @@
 Package {
     name: "port_tool"
-    version: "0.3.1"
+    version: "0.4.0"
     entry: "port_tool.main"
     // The library declares the calls of the operating system; this program only has to allow them.
     deps: [Dep { name: "serial", source: .Path { path: "../.." }, allow_ffi: true }]

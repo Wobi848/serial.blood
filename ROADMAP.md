@@ -20,6 +20,7 @@
 | 0.3.0 | Check, test and build on Windows by CI | done |
 | 0.3.0 | `port_tool` and the docs for Windows, tried on two adapters | done |
 | 0.3.1 | Windows: `write` and `close` keep their limits on a stopped line | done |
+| 0.4.0 | macOS on Apple silicon: the functions of 0.3.1, checked by CI, not tried on adapters | done |
 | later | Windows: try unplugging on adapters | planned |
-| later | macOS (Apple silicon) | planned |
 | later | Offer the library to Blood, as a package or for `std` | planned |
+| later | macOS: try it on adapters | planned |
