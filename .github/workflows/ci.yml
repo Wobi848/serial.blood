@@ -130,6 +130,14 @@ jobs:
           BLOOD_CPU: x86-64
         run: blood build -o ..\..\win_check.exe
 
+      # COM3 and COM6 do not exist here: this tries the script, not the adapters
+      - name: Try the script of the measurement
+        shell: powershell
+        run: |
+          Copy-Item examples\win_check\test.ps1 .
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\test.ps1
+          Get-Content test-result.txt
+
       # reads the list of the machine and opens no port
       - name: List the ports of this machine
         shell: pwsh
