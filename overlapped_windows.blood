@@ -1,5 +1,6 @@
 /// The overlapped requests of Windows, by which a read and a write end in time also when the driver does not end them.
-/// Tested against a stand-in for the calls. Not run on Windows.
+/// Tested against a stand-in for the calls. Run on Windows with a CH343 and a CH340 and WCH's drivers, which gave up
+/// every request that was called off; a request that is not given up was not seen there.
 ///
 /// A synchronous `WriteFile` was seen not to return while the other end had stopped the line (WCH's driver), whatever
 /// `COMMTIMEOUTS` said. An overlapped one returns at once; this end waits on an event, up to its own limit, and then

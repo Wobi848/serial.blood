@@ -1,5 +1,6 @@
 /// The control lines on Windows. Tested against a stand-in for the calls. On Windows, WCH's drivers accepted setting
-/// RTS and DTR of a CH343 and a CH340; the effect on the pins was not seen, and reading the inputs was not tried.
+/// RTS and DTR of a CH343 and a CH340; the pins are not wired, so
+/// nothing is known about the lines themselves, neither what is set nor what `input_lines` reads.
 namespace serial
 
 priv const SETRTS: u32 = 3

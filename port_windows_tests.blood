@@ -136,7 +136,7 @@ priv layer Stand(state: view FakeWindows): WinCalls {
 priv fn windows_port() -> Port {
     let released = Released { dtr: false, rts: false }
     Port { fd: -1, handle: 7, settings: LINE_9600, released, timeouts: comm_timeouts(0, 0), queues: [],
-        spare: 11, parked: false }
+        spare: 11, parked: false, stale: std.sync.Atomic.new(0) }
 }
 
 priv fn drop_port(move port: Port) {

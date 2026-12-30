@@ -4,6 +4,17 @@ namespace serial
 
 priv const SHORT_NS: u64 = 20_000_000
 
+priv fn none_stale() -> std.sync.Atomic<u64> { std.sync.Atomic.new(0) }
+
+/// The queue of the stand-in as the count of octets to be sent.
+priv layer Counts(state: view FakeWindows): WinQueues {
+    fn comm_status(handle: u64) -> [u8; 12] fails { std.os.Errno } {
+        let status: [u8; 12] = [0; 12]
+        put_u32(mut status, COMSTAT_AT_OUT_QUEUE, look(state.queued, 0).to_u32())
+        status
+    }
+}
+
 /// The requests of the stand-in. A write ends at once, or never from the request `stuck_from` on.
 priv layer Requests(state: view FakeWindows): WinIo {
     fn event() -> u64 fails { std.os.Errno } { 9 }
@@ -122,7 +133,7 @@ test "close waits for the queue, then flushes and closes" {
     let state = fake()
     state.queued.store(300, .SeqCst)
     state.sent_per_look = 100
-    provide { Stand(state) } { close_with(7, 0, 60_000_000_000) }
+    provide { Stand(state) } { close_with(7, none_stale(), 0, 60_000_000_000) }
     assert state.queued.load(.SeqCst) == 0
     assert state.flushed.load(.SeqCst) == 1
     assert state.purged.load(.SeqCst) == 0
@@ -133,7 +144,7 @@ test "close waits for the queue, then flushes and closes" {
 priv fn close_stopped(flow: FlowControl) -> (u32, u32, u32) {
     let state = fake()
     state.flags.store(dcb_flags(Settings { baud: 9600, flow }), .SeqCst)
-    provide { Stand(state) } { close_with(7, 133_000_000, 60_000_000_000) }
+    provide { Stand(state) } { close_with(7, none_stale(), 133_000_000, 60_000_000_000) }
     (state.flushed.load(.SeqCst), state.slept.load(.SeqCst), state.closed.load(.SeqCst))
 }
 
@@ -147,7 +158,7 @@ test "close gives up on a queue that stands still, and does not flush it" {
     let state = fake()
     state.queued.store(300, .SeqCst)
     state.flags.store(dcb_flags(Settings { baud: 9600, flow: .XonXoff }), .SeqCst)
-    provide { Stand(state) } { close_with(7, 0, 1_000_000) }
+    provide { Stand(state) } { close_with(7, none_stale(), 0, 1_000_000) }
     assert state.purged.load(.SeqCst) == 0x5
     assert state.flushed.load(.SeqCst) == 0
     assert state.closed.load(.SeqCst) == 1
@@ -157,7 +168,7 @@ test "a port whose adapter is gone is closed all the same" {
     let state = fake()
     state.queued.store(300, .SeqCst)
     state.error_in_use = 31
-    provide { Stand(state) } { close_with(7, 0, 60_000_000_000) }
+    provide { Stand(state) } { close_with(7, none_stale(), 0, 60_000_000_000) }
     assert state.closed.load(.SeqCst) == 1
 }
 
@@ -299,6 +310,69 @@ test "a parked write gives WriteTimeout and leaves the port unusable" {
         assert one_write(mut port, 100, SHORT_NS)?.gave_up
         assert (try { one_write(mut port, 100, SHORT_NS)?.count }) == .Err(Error.Disconnected)
         assert state.writes.load(.SeqCst) == 1
+    }
+}
+
+// The next tests have a driver whose count does not change at a purge.
+
+test "close after discard_output does not wait for octets that the driver only counts, and does not flush" {
+    for flow in [FlowControl.XonXoff, FlowControl.None] {
+        let state = fake()
+        state.queued.store(200, .SeqCst)
+        state.flags.store(dcb_flags(Settings { baud: 9600, flow }), .SeqCst)
+        provide { Stand(state) } {
+            let port = windows_port()
+            assert (try { purge_with(port, PURGE_TXABORT | PURGE_TXCLEAR)? }) == .Ok(())
+            state.purged.store(0, .SeqCst)
+            finish_with(move port, 60_000_000_000)
+        }
+        // Only the time of 128 octets for the adapter.
+        assert state.slept.load(.SeqCst) == 134
+        assert state.purged.load(.SeqCst) == 0 && state.flushed.load(.SeqCst) == 0
+        assert state.closed.load(.SeqCst) == 1
+    }
+}
+
+test "close waits for what was written after discard_output" {
+    let state = fake()
+    state.queued.store(200, .SeqCst)
+    let port = windows_port()
+    defer drop_port(move port)
+    provide { Stand(state), Requests(state) } {
+        purge_with(port, PURGE_TXABORT | PURGE_TXCLEAR)?
+        assert one_write(mut port, 64, 1_000_000_000)?.count == 64
+    }
+    state.queued.store(264, .SeqCst)
+    state.sent_per_look = 32
+    state.purged.store(0, .SeqCst)
+    provide { Stand(state) } { close_with(7, port.stale, 0, 60_000_000_000) }
+    // Two looks found more than the 200, the third did not.
+    assert state.slept.load(.SeqCst) == 20
+    assert state.purged.load(.SeqCst) == 0 && state.closed.load(.SeqCst) == 1
+}
+
+test "output_waiting takes the stale count off, and a lower count lowers it" {
+    let state = fake()
+    state.queued.store(200, .SeqCst)
+    provide { Stand(state), Requests(state), Counts(state) } {
+        let port = windows_port()
+        defer drop_port(move port)
+        assert output_waiting_with(port)? == 200
+        purge_with(port, PURGE_RXABORT | PURGE_RXCLEAR)?
+        assert output_waiting_with(port)? == 200
+        purge_with(port, PURGE_TXABORT | PURGE_TXCLEAR)?
+        assert output_waiting_with(port)? == 0
+        state.queued.store(264, .SeqCst)
+        assert output_waiting_with(port)? == 64
+        state.queued.store(100, .SeqCst)
+        assert output_waiting_with(port)? == 0
+        state.queued.store(150, .SeqCst)
+        assert output_waiting_with(port)? == 50
+        // A write looks before it adds its own octets.
+        state.queued.store(0, .SeqCst)
+        assert one_write(mut port, 10, 1_000_000_000)?.count == 10
+        state.queued.store(10, .SeqCst)
+        assert output_waiting_with(port)? == 10
     }
 }
 
