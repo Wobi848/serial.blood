@@ -19,6 +19,7 @@
 | 0.3.0 | Windows: list the ports with their USB numbers | done |
 | 0.3.0 | Check, test and build on Windows by CI | done |
 | 0.3.0 | `port_tool` and the docs for Windows, tried on two adapters | done |
-| later | Windows: try flow control, breaks, time limits and unplugging on adapters | planned |
+| 0.3.1 | Windows: `write` and `close` keep their limits on a stopped line | done |
+| later | Windows: try unplugging on adapters | planned |
 | later | macOS (Apple silicon) | planned |
 | later | Offer the library to Blood, as a package or for `std` | planned |

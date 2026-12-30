@@ -20,7 +20,8 @@ pub fn Port.input_waiting(port: Port) -> u64 needs { System } fails { Error } {
 /// counts each buffer in use as a full one: a CH343 reported 1920 for 1500 octets written, then went down in steps.
 /// On Windows it is `cbOutQue`, less what the driver still counted right after the last `discard_output`, never below
 /// 0. With WCH's drivers it was 0 after a `write` on a running line and also after one that CTS held back (nothing
-/// arrived), and stayed at 200 after a `write` of 200 octets to a line stopped by XOFF was called off.
+/// arrived), and stayed at 200 after a `write` of 200 octets to a line stopped by XOFF was called off. After
+/// `discard_output` it was 0, also 100 ms later.
 pub fn Port.output_waiting(port: Port) -> u64 needs { System } fails { Error } {
     if std.os.target() is .Windows { windows_output_waiting(port)? } else { linux_output_waiting(port)? }
 }

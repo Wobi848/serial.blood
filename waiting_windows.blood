@@ -1,6 +1,6 @@
 /// The waiting octets on Windows, from the `COMSTAT` of `ClearCommError`. Tested against a stand-in for the call.
 /// Run on Windows with a CH343 and a CH340 and WCH's drivers. There the driver went on counting the octets of a write
-/// that was called off, and after `discard_output` it is expected to (see `above_stale`).
+/// that was called off. After `discard_output` the count is taken off (see `above_stale`), and `close` was quick then.
 namespace serial
 
 priv const COMSTAT_AT_IN_QUEUE: u64 = 4

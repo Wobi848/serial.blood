@@ -44,10 +44,9 @@ MS/TP in `bacnet.blood` and later `modbus.blood`; it knows nothing of either.
 - `list_ports` for Linux and Windows.
 - `port_tool` on Windows.
 
-## After 0.3.0
+## Version 0.3.1
 
-- Windows: `write` and `close` keep their limits on a line that flow control has stopped. Run on Windows, see below;
-  the rule for `close` after `discard_output` was added after that run and was not run there.
+- Windows: `write` and `close` keep their limits on a line that flow control has stopped. Run on Windows, see below.
 
 ## Decided
 
@@ -156,9 +155,12 @@ directions:
 - 5N1, 6N1, 7N1, 8N1, 8M1 and 8S1 were right.
 - With a limit of 0 or 5 ms `write` of 4000 octets gave `WriteTimeout` with `written` 32, and 32 octets arrived.
 - `XonXoff`, the line stopped by XOFF: `write` of 200 octets with a limit of 1 s gave `WriteTimeout` with `written` 0
-  after 1100 ms; 64 octets written after `discard_output` all arrived. `output_waiting` stayed at 200. A plain `close`
-  then took 30.0 s and returned. After `discard_output`, `close` had not returned when the test was killed about 28 s
-  into it: most likely, not proven, the driver goes on counting after the purge.
+  after 1100 ms, and `output_waiting` stayed at 200. After the other end had sent 0x11, none of the 200 arrived; 64
+  octets written after that 0x11 and `discard_output` all arrived, and `output_waiting` was 0 after them.
+- On such a line, without `discard_output`, `close` took 30.0 s. After `discard_output` (under 0.1 ms,
+  `output_waiting` 0 right afterwards and 100 ms later) `close` took 135 ms (CH340) and 155 ms (CH343), and nothing
+  arrived. In both cases the port opened again worked. An ordinary `close` with `XonXoff` took 135 to 155 ms: the time
+  of 128 octets at 9600 baud, by design.
 - `RtsCts` with CTS off: `write` of 64 octets succeeded after 0.2 ms, nothing arrived, `output_waiting` was 0, and
   `discard_output` and `close` were quick.
 - A break arrived as one octet 0, and the message after it was right.
@@ -167,12 +169,13 @@ directions:
 
 ## Not shown yet
 
-On Windows: `close` after `discard_output` with the count taken off, a request that the driver does not give up,
-unplugging, `drain` and `set_break(true)` on a stopped line, the input lines with something wired to them,
-`input_waiting` and `output_waiting` on FTDI, and `usbser` with the overlapped calls.
+On Windows: a request that the driver does not give up, unplugging, `drain` and `set_break(true)` on a stopped line, the
+input lines with something wired to them, `input_waiting` and `output_waiting` on FTDI, and `usbser` with the overlapped
+calls.
 
 - Control lines and `hang_up_on_close` on the wires: both adapters took every call, but nothing was joined to the pins.
-- Flow control that stops a line, and a mark for an error or break: neither adapter did either (see above).
+- On Linux, flow control that stops a line: neither adapter did (on Windows both did, see above). A mark for an error
+  or break: neither adapter gave one.
 - The RS-485 mode: there was no hardware with it, both adapters answer `Unsupported`; tried with a simulated driver only.
 - arm64, other adapters and drivers such as FTDI and CP210x, speeds above 115200, a long line.
 - Real root against `TIOCEXCL`: it does not keep root out, which was not tried on an adapter.

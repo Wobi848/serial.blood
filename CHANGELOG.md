@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.1
+
+Windows: `write` and `close` keep their limits on a stopped line. Pre-alpha. No public name changed.
+
+**Known problem of 0.3.0:** on Windows a `write` to a line that flow control had stopped could never return (seen with
+XOFF and WCH's drivers, with the synchronous calls that 0.3.0 uses). Use 0.3.1 if you use flow control there.
+
+- Reads and writes are overlapped requests: `write` no longer hangs on such a line, it gives `WriteTimeout`.
+- `close` after `discard_output` is quick there: what the driver still counts then is not waited for. Without
+  `discard_output` it can take 30 s, so call it after a `WriteTimeout` with flow control.
+- `close` with flow control does not flush, since a flush has no limit: the adapter gets the time of 128 octets (at
+  most half a second), and the last octets could be lost.
+- A port whose driver does not give up a request fails with `Disconnected` until it is closed and opened again. No
+  driver was seen to do that.
+- `open` can fail with `System` code 8: it could not set room aside to keep such a request.
+- After `discard_output`, `output_waiting` leaves out what the driver still counted then.
+- Measured on Windows 11 with a CH343 and a CH340 and WCH's drivers: both stop on XOFF and with CTS off, a break
+  arrives as one octet 0, and `read` and `write` keep short limits. The numbers are in [docs/concept.md](docs/concept.md).
+
 ## 0.3.0
 
 Windows. Pre-alpha. The names of 0.2.0 are unchanged, and on Linux the library does what it did. On Windows 11 it was run with a

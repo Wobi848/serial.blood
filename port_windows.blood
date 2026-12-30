@@ -312,9 +312,9 @@ priv fn can_be_stopped(handle: u64) -> bool needs { WinCalls } {
     } catch { std.os.Errno { .. } => true }
 }
 
-/// Waits until the driver has sent its queue, without the `stale` octets, at most `wait_ns`, then closes. What is left after that time is thrown
-/// away. With flow control nothing is flushed, because `FlushFileBuffers` has no limit and the line can stop at any
-/// time: the adapter is given `tail_ns` for the octets it may still hold.
+/// Waits until the driver has sent its queue, without the `stale` octets, at most `wait_ns`, then closes. What is left
+/// after that time is thrown away. With flow control nothing is flushed, because `FlushFileBuffers` has no limit and
+/// the line can stop at any time: the adapter is given `tail_ns` for the octets it may still hold.
 /// Nothing is flushed either while there are stale octets: the flush might wait for them.
 priv fn close_with(handle: u64, stale: std.sync.Atomic<u64>, tail_ns: u64, wait_ns: u64) needs { WinCalls } {
     let until = deadline_after(wait_ns)

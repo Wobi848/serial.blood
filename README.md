@@ -6,7 +6,7 @@ Serial ports for [Blood](https://github.com/anomalyco/blood), in Blood alone: no
 The speed is a number, so 76800 or 250000 baud work if the adapter can make them.
 **State: pre-alpha, Linux and Windows, built with Blood 0.0.26.** Tested on x86-64 with WCH CH343 and CH340 RS-485
 adapters up to 115200 baud. Not tested: arm64, other adapters and drivers (FTDI, CP210x), faster speeds, a long line,
-RS-485 mode, control lines on wires. What is new: [CHANGELOG.md](CHANGELOG.md).
+RS-485 mode, control lines on wires, unplugging on Windows. What is new: [CHANGELOG.md](CHANGELOG.md).
 
 ## Add it to a package
 
@@ -53,7 +53,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
 
 `Settings { baud: 38400 }` is 8N1 without flow control; `port.change` sets it anew. The rest:
 - `data_bits` `.Five` to `.Eight`, `parity` `.None`, `.Even`, `.Odd`, `.Mark`, `.Space`, `stop_bits` `.One`, `.Two`.
-- `flow` `.RtsCts` or `.XonXoff` (not for binary data: takes out 0x11 and 0x13). Both test adapters ignored a 0x13.
+- `flow` `.RtsCts` or `.XonXoff` (not for binary data: takes out 0x11 and 0x13). On Linux both adapters ignored a 0x13.
 - `line_errors: .Marked` marks wrong parity, frame errors and breaks where the driver reports them (neither test adapter
   did); `MarkDecoder` takes the marks apart. `hang_up_on_close: true` lowers DTR and RTS on close.
 - `set_rts`, `set_dtr`, `input_lines` (CTS, DSR, DCD, RI); opening a port raises DTR and RTS.
@@ -80,8 +80,8 @@ fn print_ports() needs { serial.System, std.sys.Fs, std.sys.Stdio } fails { seri
 [examples/port_tool](examples/port_tool): `list`, `lines PORT` (switches RTS and DTR), `listen`, `loop` (TX joined to
 RX) and `pair PORT_A PORT_B` (two joined adapters). `loop` and `pair` **send**: not on a plant, nor `lines`. On Windows
 a `path` is a COM port such as `COM3`. `.Marked` and `hang_up_on_close` are `Refused`, the RS-485 mode is `Unsupported`,
-as is `set_rts` with `.RtsCts`. `write` returns only when nearly all is sent: give it the time the octets take and a
-margin. A port in use and a missing right are both `InUse`. Untried: unplugging, input lines on wires.
+as is `set_rts` with `.RtsCts`. Both adapters stopped on XOFF and with CTS off. `write` returns when nearly all is sent
+(give it time and a margin), but with CTS off it may succeed and send nothing. Port in use or no right: `InUse`.
 
 ## Errors
 
@@ -112,7 +112,7 @@ fn advice(error: serial.Error) -> str {
 - `read` and `write` have your limit (that of `write` starts again whenever the port takes something). `drain`,
   `set_break(true)` and `close` wait for the line without one; `close` usually at most 30 s.
 - With flow control the other end can stop the line: then `drain` and `set_break(true)` can wait forever.
-  `output_waiting` lets you look first; `discard_output` before `close` works on `cdc_acm`, not on `ch341`.
+  After a `WriteTimeout` then call `discard_output` before `close`, else `close` can take 30 s (no help on `ch341`).
 - `drain` can return early (70 ms at 9600 baud): allow for that before you switch the direction of the line.
 - Opening discards what had arrived. A wrong parity may arrive as 0 or unchanged: only your checksum finds it.
 - `Settings.duration_ns` and `bit_time_ns` give the time octets or bit times take (Modbus RTU, MS/TP).

@@ -40,16 +40,19 @@ pub enum LineErrors {
     Marked
 }
 
-/// How one end tells the other to stop sending for a while. A driver may take the setting and ignore it: a CH343
-/// (`cdc_acm`) and a CH340 (`ch341`) took `XonXoff`, and what was written after a 0x13 had arrived went out all the same;
-/// the CH340 sent with `RtsCts` while CTS was off. Try it on the adapter in question. Where it works, the other end can
-/// stop the line:
+/// How one end tells the other to stop sending for a while. A driver may take the setting and ignore it. On Linux a
+/// CH343 (`cdc_acm`) and a CH340 (`ch341`) took `XonXoff`, and what was written after a 0x13 had arrived went out all
+/// the same; the CH340 sent with `RtsCts` while CTS was off. On Windows, with WCH's drivers, both stopped on XOFF and
+/// held the octets back with CTS off. Try it on the adapter in question. Where it works, the other end can stop the
+/// line:
 ///
 /// - `write` may then wait for it, up to its time limit.
 /// - `drain` can wait forever: it has no time limit, and what the driver holds does not leave while the line is
 ///   stopped. Where the other end may stay silent, do not call it.
 /// - `close` with output waiting can wait until the kernel gives up, after a time of its own, usually 30 s.
 ///   `discard_output` before it helps only where the driver can do that.
+///
+/// So after a `WriteTimeout` with flow control call `discard_output` before `close`: else `close` can take 30 s.
 @derive(Copy, Eq, Show)
 pub enum FlowControl {
     /// Nobody is stopped, and every octet is data.

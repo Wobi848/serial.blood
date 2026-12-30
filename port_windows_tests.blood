@@ -201,6 +201,15 @@ test "a refused setting closes the handle" {
     assert state.closed.load(.SeqCst) == 3
 }
 
+test "an open that fails after the box was reserved releases it once" {
+    let state = fake()
+    state.other_speed = 19200
+    provide { Stand(state) } {
+        assert open_failure("COM3", LINE_9600) == .Some(Error.Refused { setting: .Speed })
+    }
+    assert state.released.load(.SeqCst) == 1
+}
+
 /// The error of an open where `CreateFileW` or `SetCommState` gives the code.
 priv fn failing_open(at_open: i32, at_state: i32) -> Option<Error> {
     let state = fake()
